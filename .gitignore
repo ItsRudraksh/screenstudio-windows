@@ -1,0 +1,40 @@
+# Visual Studio auto-generated
+.vs/**
+
+# Build outputs (App)
+src/ScreenStudio.App/bin/**
+src/ScreenStudio.App/obj/**
+
+# Build outputs (Core)
+src/ScreenStudio.Core/bin/**
+src/ScreenStudio.Core/obj/**
+
+# Build outputs (Tests)
+tests/ScreenStudio.Core.Tests/bin/**
+tests/ScreenStudio.Core.Tests/obj/**
+
+# Binaries - ffmpeg is 192MB, no point indexing
+src/ScreenStudio.App/Assets/ffmpeg/*.exe
+
+# Graph's own data
+.code-review-graph/**
+
+# Agent/editor config (not source code)
+.claude/**
+.cursor/**
+.trae/**
+.code-review-graph/**
+.mcp.json
+.opencode.json
+.windsurfrules
+.cursorrules
+.code-review-graphignore
+
+# Planning & output docs (markdown noise, not code)
+plans/**
+outputs/**
+bugs/**
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+build_test_verification_commands.txt

@@ -1,0 +1,107 @@
+using ScreenStudio.Core.Editing;
+using ScreenStudio.Core.Models;
+
+namespace ScreenStudio.Core.Tests;
+
+public class AudioEditGraphBuilderTests
+{
+    [Fact]
+    public void Build_SingleTrack_CreatesTrimTempoConcatGraph()
+    {
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 10_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 2_000, SpeedFactor = 1.0 },
+                new TimelineSegment { SourceStartMs = 4_000, SourceEndMs = 8_000, SpeedFactor = 2.0 },
+            ],
+        });
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [new AudioTrackGraphInput(1, 0, 1.0, "sys")],
+            AudioPolishMode.None);
+
+        Assert.True(graph.HasAudio);
+        Assert.Equal("sys_gain", graph.FinalLabel);
+        Assert.Contains("[1:a]atrim=start=0:end=2", graph.FilterComplex);
+        Assert.Contains("atempo=2", graph.FilterComplex);
+        Assert.Contains("concat=n=2:v=0:a=1[sys_out]", graph.FilterComplex);
+        Assert.Contains("[sys_out]volume=1[sys_gain]", graph.FilterComplex);
+    }
+
+    [Fact]
+    public void Build_MixedTracks_AppliesOffsetsBeforeMix()
+    {
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 6_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 3_000, SpeedFactor = 1.0 },
+            ],
+        });
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [
+                new AudioTrackGraphInput(1, 0, 0.75, "sys"),
+                new AudioTrackGraphInput(2, 1_000, 1.25, "mic"),
+            ],
+            AudioPolishMode.Balanced);
+
+        Assert.True(graph.HasAudio);
+        Assert.Equal("amix_out", graph.FinalLabel);
+        Assert.Contains("[1:a]atrim=start=0:end=3", graph.FilterComplex);
+        Assert.Contains("[2:a]atrim=start=0:end=2", graph.FilterComplex);
+        Assert.Contains("[sys_out]volume=0.75[sys_gain]", graph.FilterComplex);
+        Assert.Contains("[mic_out]volume=1.25[mic_gain]", graph.FilterComplex);
+        Assert.Contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=1[amix_out]", graph.FilterComplex);
+    }
+
+    [Fact]
+    public void Build_TrackOutsideEditedRange_ReturnsNoAudio()
+    {
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 2_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 1_000, SpeedFactor = 1.0 },
+            ],
+        });
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [new AudioTrackGraphInput(1, 5_000, 1.0, "sys")],
+            AudioPolishMode.None);
+
+        Assert.False(graph.HasAudio);
+    }
+
+    [Fact]
+    public void Build_NormalizedMix_AppendsLoudnorm()
+    {
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 4_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 4_000, SpeedFactor = 1.0 },
+            ],
+        });
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [
+                new AudioTrackGraphInput(1, 0, 1.0, "sys"),
+                new AudioTrackGraphInput(2, 0, 1.0, "mic"),
+            ],
+            AudioPolishMode.BalancedAndNormalized);
+
+        Assert.True(graph.HasAudio);
+        Assert.Equal("audio_polished", graph.FinalLabel);
+        Assert.Contains("[amix_out]loudnorm=I=-16:LRA=11:TP=-1.5[audio_polished]", graph.FilterComplex);
+    }
+}

@@ -1,0 +1,364 @@
+using System.Diagnostics;
+using System.Text;
+using ScreenStudio.Core.Capture;
+using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Editing;
+using ScreenStudio.Core.Encoding;
+using ScreenStudio.Core.Models;
+using ScreenStudio.Core.PostProcessing;
+
+namespace ScreenStudio.Core.Export;
+
+/// <summary>
+/// Top-level orchestrator for the post-processing export pipeline.
+/// Reads → Composites → Encodes → Muxes audio → Produces final MP4 or GIF.
+/// </summary>
+public sealed class ExportPipeline
+{
+    internal static string ResolveFfmpegPath() => Path.Combine(
+        AppContext.BaseDirectory, "Assets", "ffmpeg", "ffmpeg.exe");
+
+    /// <summary>
+    /// Runs the full export pipeline:
+    ///   1. Load session data
+    ///   2. Build CursorSmoother + ZoomKeyframeGenerator
+    ///   3. Decode source frames
+    ///   4. Composite each frame
+    ///   5. Encode composited frames
+    ///   6. Mix audio + mux final output
+    ///   7. Cleanup temp files
+    /// </summary>
+    public async Task ExportAsync(
+        string sessionDir,
+        string outputPath,
+        ExportSettings settings,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        // 1. Load session
+        var session = SessionLoader.Load(sessionDir);
+        var meta = session.Metadata;
+        var compiledTimeline = TimelineValidator.Compile(session.TimelineEdits);
+        var timelineMapper = new TimelineMapper(compiledTimeline);
+
+        // 2. Build post-processors
+        var smoother = new CursorSmoother(session.CursorEvents, settings.CursorSmoothingTension);
+        var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
+        var zoomer = new ZoomKeyframeGenerator(
+            session.ClickEvents, settings, smoother, meta.Width, meta.Height);
+
+        // 3. Determine output parameters
+        var renderPlan = ExportRenderPlanResolver.Resolve(settings, meta.TargetFps);
+        int fps = renderPlan.RenderFps;
+        int expectedFrames = (int)Math.Ceiling(timelineMapper.EditedDurationMs / 1000.0 * fps);
+        if (expectedFrames <= 0) expectedFrames = 1;
+
+        // 4. Initialize compositor
+        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings);
+        int canvasW = compositor.CanvasWidth;
+        int canvasH = compositor.CanvasHeight;
+
+        // 5. Allocate reusable buffers (zero per-frame GC allocations)
+        byte[] outputBuffer = new byte[canvasW * canvasH * 4];
+
+        // 6. Intermediate composited-video path (no audio)
+        string tempVideoPath = Path.Combine(sessionDir, "_composited_temp.mp4");
+
+        // 7. Initialize decoder + encoder
+        using var reader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, fps);
+        var screenCursor = new SequentialFrameCursor(reader, meta.Width * meta.Height * 4);
+        if (!screenCursor.HasFrame)
+            throw new InvalidOperationException("screen.mp4 did not yield any frames.");
+
+        using var encoder = new FFmpegEncoder();
+        encoder.Initialize(tempVideoPath, canvasW, canvasH, fps,
+            settings.OutputBitrateMbps * 1_000_000);
+
+        // Fix A: probe actual video file duration and compute a stretch factor.
+        // If the raw MP4 is shorter than the session (e.g. due to frame drops before
+        // Fix B was deployed), this maps each video frame to its correct position in
+        // the session timeline so JSON telemetry (cursor, clicks, zoom) aligns.
+        double actualVideoDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
+        double stretchFactor = 1.0;
+        if (actualVideoDurationMs > 0 && meta.DurationMs > 0)
+        {
+            stretchFactor = meta.DurationMs / actualVideoDurationMs;
+            if (Math.Abs(stretchFactor - 1.0) > 0.05)
+                Debug.WriteLine(
+                    $"[ExportPipeline] Recording drift detected: " +
+                    $"video={actualVideoDurationMs:F0}ms session={meta.DurationMs:F0}ms " +
+                    $"stretchFactor={stretchFactor:F4}");
+        }
+
+        // Webcam PiP setup
+        bool hasWebcam = settings.WebcamPipEnabled
+            && session.WebcamVideoPath != null
+            && meta.WebcamCaptured;
+
+        FFmpegFrameReader? webcamReader = null;
+        SequentialFrameCursor? webcamCursor = null;
+        double webcamStartOffsetMs = 0;
+
+        if (hasWebcam)
+        {
+            int webcamW   = meta.WebcamWidth   > 0 ? meta.WebcamWidth   : 640;
+            int webcamH   = meta.WebcamHeight  > 0 ? meta.WebcamHeight  : 480;
+            int webcamFps = meta.WebcamFps     > 0 ? meta.WebcamFps     : 30;
+
+            webcamStartOffsetMs = meta.WebcamStartOffsetTicks > 0 && meta.ClockFrequency > 0
+                ? meta.WebcamStartOffsetTicks / (meta.ClockFrequency / 1000.0)
+                : 0.0;
+
+            webcamReader = new FFmpegFrameReader(
+                session.WebcamVideoPath!, webcamW, webcamH, webcamFps);
+            webcamCursor = new SequentialFrameCursor(webcamReader, webcamW * webcamH * 4);
+            if (!webcamCursor.HasFrame)
+            {
+                // webcam.mp4 is empty or unreadable — disable PiP
+                hasWebcam = false;
+                webcamReader.Dispose();
+                webcamReader = null;
+                webcamCursor = null;
+            }
+            else
+            {
+                compositor.SetupWebcamRenderer(webcamW, webcamH);
+            }
+        }
+
+        // 8. Frame-by-frame compositing loop
+        for (int frameIndex = 0; frameIndex < expectedFrames; frameIndex++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            double editedMs = frameIndex * 1000.0 / fps;
+            double sourceSessionMs = timelineMapper.MapEditedToSource(editedMs);
+            double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
+            screenCursor.AdvanceTo(screenDecodeMs);
+
+            // Advance webcam reader with hold-last-frame logic
+            if (hasWebcam && webcamCursor != null)
+            {
+                webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - webcamStartOffsetMs));
+            }
+
+            // Look up post-processing state at this frame's timestamp
+            var cursorState = cursorPresentation.Resolve(sourceSessionMs);
+            var zoomState = zoomer.GetZoomState(sourceSessionMs);
+            var activeClicks = GetActiveClickIndicators(
+                session.ClickEvents, sourceSessionMs, settings);
+            string? keyboardHud = GetActiveKeyboardHud(
+                session.KeyboardEvents, sourceSessionMs, settings);
+
+            // Composite frame
+            compositor.ComposeFrame(
+                screenCursor.CurrentFrame,
+                cursorState,
+                zoomState, activeClicks, keyboardHud,
+                hasWebcam && webcamCursor != null ? webcamCursor.CurrentFrame : ReadOnlySpan<byte>.Empty,
+                outputBuffer);
+
+            // Encode frame (PTS in 100-nanosecond units)
+            long ptsHns = (long)(editedMs * 10_000);
+            encoder.WriteFrame(new FrameData(outputBuffer, ptsHns, canvasW, canvasH));
+
+            // Report progress (compositing phase is 0–85%, mux is 85–100%)
+            progress?.Report(Math.Min(0.85, (double)frameIndex / expectedFrames * 0.85));
+        }
+
+        encoder.FinalizeFile();
+        webcamReader?.Dispose();
+
+        ct.ThrowIfCancellationRequested();
+        progress?.Report(0.88);
+
+        // 9. Mux audio + composited video → final output
+        if (renderPlan.IsGif)
+        {
+            await ExportGifAsync(tempVideoPath, outputPath, settings.Gif, ct);
+        }
+        else
+        {
+            await MuxAudioVideoAsync(tempVideoPath, session, outputPath, compiledTimeline, settings, ct);
+        }
+
+        progress?.Report(0.98);
+
+        // 10. Cleanup temp file
+        try { File.Delete(tempVideoPath); } catch { /* non-fatal */ }
+
+        progress?.Report(1.0);
+    }
+
+    private static string? GetActiveKeyboardHud(
+        KeyboardEventData[] events, double timestampMs, ExportSettings settings)
+    {
+        if (!settings.KeyboardHudEnabled || events.Length == 0)
+            return null;
+
+        // Scan backwards to find the most recent KEY-DOWN event with a modifier
+        KeyboardEventData? latestDown = null;
+        for (int i = events.Length - 1; i >= 0; i--)
+        {
+            var ev = events[i];
+            if (!ev.IsDown) continue;
+            if (ev.TimestampMs > timestampMs) continue;  // future event
+
+            bool hasModifier = ev.Ctrl || ev.Shift || ev.Alt || ev.Win;
+            bool isModifierKey = ev.VkCode is 0x10 or 0x11 or 0x12
+                              or 0x5B or 0x5C
+                              or 0xA0 or 0xA1 or 0xA2 or 0xA3 or 0xA4 or 0xA5;
+
+            // Skip modifier-only events (we want Ctrl+S, not just "Ctrl" alone)
+            if (isModifierKey && !hasModifier) continue;
+            // For a non-modifier key, require at least one modifier
+            if (!isModifierKey && !hasModifier) continue;
+
+            latestDown = ev;
+            break;
+        }
+
+        if (latestDown is null) return null;
+
+        var down = latestDown.Value;
+
+        // Find matching KEY-UP for this vkCode after the down event
+        double? upTimestampMs = null;
+        for (int i = 0; i < events.Length; i++)
+        {
+            var ev = events[i];
+            if (ev.IsDown) continue;
+            if (ev.VkCode != down.VkCode) continue;
+            if (ev.TimestampMs < down.TimestampMs) continue;
+            upTimestampMs = ev.TimestampMs;
+            break;
+        }
+
+        // Determine visibility window
+        if (upTimestampMs.HasValue)
+        {
+            // Key was released — HUD stays visible for HudDurationMs after release
+            if (timestampMs > upTimestampMs.Value + settings.KeyboardHudDurationMs)
+                return null;
+        }
+        // else: key still held — HUD is always visible
+
+        // Build display string: "Ctrl + Shift + S"
+        var parts = new List<string>(4);
+        if (down.Ctrl)  parts.Add("Ctrl");
+        if (down.Shift) parts.Add("Shift");
+        if (down.Alt)   parts.Add("Alt");
+        if (down.Win)   parts.Add("Win");
+
+        // Don't duplicate modifier name if the key itself is a modifier
+        bool isModKey = down.VkCode is 0x10 or 0x11 or 0x12
+                      or 0x5B or 0x5C
+                      or 0xA0 or 0xA1 or 0xA2 or 0xA3 or 0xA4 or 0xA5;
+        if (!isModKey)
+            parts.Add(down.KeyLabel);
+
+        return string.Join(" + ", parts);
+    }
+
+    private static ClickIndicatorState[] GetActiveClickIndicators(
+        ClickEventData[] clicks, double timestampMs, ExportSettings settings)
+    {
+        if (!settings.ClickIndicatorEnabled || clicks.Length == 0)
+            return Array.Empty<ClickIndicatorState>();
+
+        double durationMs = settings.ClickIndicatorDurationMs;
+        var active = new List<ClickIndicatorState>();
+
+        foreach (var click in clicks)
+        {
+            if (!click.IsDown) continue;
+            double elapsed = timestampMs - click.TimestampMs;
+            if (elapsed < 0 || elapsed > durationMs) continue;
+
+            float progress = (float)(elapsed / durationMs);
+            active.Add(new ClickIndicatorState(click.X, click.Y, progress));
+        }
+
+        return active.ToArray();
+    }
+
+    private static async Task MuxAudioVideoAsync(
+        string videoPath,
+        RecordingSessionData session,
+        string outputPath,
+        CompiledTimeline timeline,
+        ExportSettings settings,
+        CancellationToken ct)
+    {
+        string ffmpegPath = Path.Combine(
+            AppContext.BaseDirectory, "Assets", "ffmpeg", "ffmpeg.exe");
+
+        var audioPlan = AudioExportPlanBuilder.Build(session, timeline, settings);
+
+        string args;
+
+        if (!audioPlan.HasAudio)
+        {
+            // Video only — just copy
+            args = $"-y -i \"{videoPath}\" -c:v copy \"{outputPath}\"";
+        }
+        else
+        {
+            var sb = new StringBuilder("-y ");
+            sb.Append($"-i \"{videoPath}\" ");
+
+            foreach (var input in audioPlan.Inputs)
+                sb.Append($"-i \"{input.Path}\" ");
+
+            sb.Append($"-filter_complex \"{audioPlan.FilterComplex}\" ");
+            sb.Append($"-map 0:v -map \"[{audioPlan.FinalLabel}]\" ");
+            sb.Append("-c:v copy -c:a aac -b:a 192k -movflags +faststart ");
+            sb.Append($"\"{outputPath}\"");
+            args = sb.ToString();
+        }
+
+        await RunFfmpegAsync(ffmpegPath, args, ct);
+    }
+
+    private static async Task ExportGifAsync(
+        string videoPath, string outputPath, GifExportSettings settings, CancellationToken ct)
+    {
+        await GifExportTranscoder.TranscodeAsync(ResolveFfmpegPath(), videoPath, outputPath, settings, ct);
+    }
+
+    internal static async Task RunFfmpegAsync(
+        string ffmpegPath, string args, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = ffmpegPath,
+            Arguments = args,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start ffmpeg mux process.");
+
+        // Drain stderr asynchronously
+        _ = Task.Run(async () =>
+        {
+            string? line;
+            while ((line = await process.StandardError.ReadLineAsync()) != null)
+                Debug.WriteLine($"[ffmpeg-mux] {line}");
+        });
+
+        // Wait for completion with cancellation support
+        using var reg = ct.Register(() =>
+        {
+            try { process.Kill(); } catch { }
+        });
+
+        await Task.Run(() => process.WaitForExit(), ct);
+
+        if (!ct.IsCancellationRequested && process.ExitCode != 0)
+            throw new InvalidOperationException(
+                $"ffmpeg exited with code {process.ExitCode}. Args: {args}");
+    }
+}

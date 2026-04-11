@@ -1,0 +1,107 @@
+<Window
+    x:Class="ScreenStudio.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="ScreenStudio">
+
+    <Grid Padding="24" RowDefinitions="Auto,*,Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+
+        <!-- ── Top bar: controls ───────────────────────────────────── -->
+        <StackPanel Grid.Row="0" Spacing="8">
+
+            <!-- Row 1: Recording controls -->
+            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+
+                <Button x:Name="PickTargetButton"
+                        Content="🖥  Select Capture Target"
+                        Style="{ThemeResource AccentButtonStyle}"
+                        Click="OnPickTarget" />
+
+                <ToggleButton x:Name="RecordToggle"
+                              Content="⏺  Start Recording"
+                              IsEnabled="False"
+                              Checked="OnRecordStart"
+                              Unchecked="OnRecordStop" />
+
+                <!-- Output folder shortcut -->
+                <Button x:Name="OpenFolderButton"
+                        Content="📁  Open Output Folder"
+                        IsEnabled="False"
+                        Click="OnOpenFolder" />
+
+                <!-- Export to polished video -->
+                <Button x:Name="ExportButton"
+                        Content="🎬  Export"
+                        IsEnabled="False"
+                        Click="OnExport"
+                        Style="{ThemeResource AccentButtonStyle}" />
+            </StackPanel>
+
+            <!-- Row 2: Webcam controls -->
+            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <ToggleSwitch x:Name="WebcamToggle"
+                              Header="Webcam"
+                              IsOn="False"
+                              Toggled="OnWebcamToggled"
+                              MinWidth="120" />
+
+                <ComboBox x:Name="CameraCombo"
+                          PlaceholderText="Select camera…"
+                          IsEnabled="False"
+                          MinWidth="220"
+                          SelectionChanged="OnCameraSelectionChanged" />
+
+                <Button x:Name="RefreshCamerasButton"
+                        Content="↻"
+                        IsEnabled="False"
+                        ToolTipService.ToolTip="Refresh camera list"
+                        Click="OnRefreshCameras" />
+
+                <TextBlock x:Name="WebcamStatusText"
+                           Text=""
+                           VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           FontSize="12" />
+            </StackPanel>
+
+        </StackPanel>
+
+
+        <!-- ── Live preview ──────────────────────────────────────────── -->
+        <Border Grid.Row="1"
+                Margin="0,16,0,16"
+                CornerRadius="8"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+            <Grid>
+                <!-- Placeholder when no source selected -->
+                <TextBlock x:Name="PreviewPlaceholder"
+                           Text="Select a capture target to begin"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           FontSize="16" />
+
+                <Image x:Name="PreviewImage"
+                       Stretch="Uniform"
+                       Visibility="Collapsed" />
+            </Grid>
+        </Border>
+
+        <!-- ── Status bar ────────────────────────────────────────────── -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="24" VerticalAlignment="Center">
+            <TextBlock x:Name="StatusText"
+                       Text="Ready"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <TextBlock x:Name="FrameCountText"
+                       Text="Frames: 0"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <TextBlock x:Name="DurationText"
+                       Text="00:00:00"
+                       FontFamily="Consolas"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
+    </Grid>
+</Window>

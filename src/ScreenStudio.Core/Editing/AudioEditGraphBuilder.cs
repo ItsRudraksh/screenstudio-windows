@@ -1,0 +1,124 @@
+using ScreenStudio.Core.Models;
+
+namespace ScreenStudio.Core.Editing;
+
+public sealed record AudioGraphBuildResult(
+    string FilterComplex,
+    string FinalLabel,
+    bool HasAudio);
+
+public sealed record AudioTrackGraphInput(
+    int InputIndex,
+    double OffsetMs,
+    double Gain,
+    string LabelPrefix);
+
+public static class AudioEditGraphBuilder
+{
+    public static AudioGraphBuildResult Build(
+        CompiledTimeline timeline,
+        IReadOnlyList<AudioTrackGraphInput> tracks,
+        AudioPolishMode polishMode)
+    {
+        ArgumentNullException.ThrowIfNull(timeline);
+        ArgumentNullException.ThrowIfNull(tracks);
+
+        var filters = new List<string>();
+        var outputLabels = new List<string>();
+
+        foreach (var track in tracks)
+        {
+            string? label = BuildTrackFilter(
+                filters,
+                timeline,
+                track.InputIndex,
+                track.OffsetMs,
+                track.Gain,
+                track.LabelPrefix);
+
+            if (label is not null)
+                outputLabels.Add(label);
+        }
+
+        if (outputLabels.Count == 0)
+            return new AudioGraphBuildResult(string.Empty, string.Empty, false);
+
+        string mixedLabel;
+        if (outputLabels.Count == 1)
+        {
+            mixedLabel = outputLabels[0];
+        }
+        else
+        {
+            string normalizeArg = polishMode == AudioPolishMode.None ? "0" : "1";
+            mixedLabel = "amix_out";
+            filters.Add(
+                $"{string.Concat(outputLabels.Select(label => $"[{label}]"))}" +
+                $"amix=inputs={outputLabels.Count}:duration=longest:dropout_transition=0:normalize={normalizeArg}[{mixedLabel}]");
+        }
+
+        string finalLabel = ApplyPolish(filters, mixedLabel, polishMode);
+        return new AudioGraphBuildResult(string.Join(";", filters), finalLabel, true);
+    }
+
+    private static string? BuildTrackFilter(
+        List<string> filters,
+        CompiledTimeline timeline,
+        int inputIndex,
+        double offsetMs,
+        double gain,
+        string labelPrefix)
+    {
+        var segmentLabels = new List<string>();
+        int segmentIndex = 0;
+
+        foreach (var segment in timeline.Segments)
+        {
+            double trackStartMs = Math.Max(0, segment.SourceStartMs - offsetMs);
+            double trackEndMs = Math.Max(0, segment.SourceEndMs - offsetMs);
+
+            if (trackEndMs - trackStartMs <= 0.0001)
+                continue;
+
+            string segmentLabel = $"{labelPrefix}{segmentIndex}";
+            string atempo = segment.SpeedFactor.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string trimStart = (trackStartMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string trimEnd = (trackEndMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            filters.Add($"[{inputIndex}:a]atrim=start={trimStart}:end={trimEnd},asetpts=PTS-STARTPTS,atempo={atempo}[{segmentLabel}]");
+            segmentLabels.Add($"[{segmentLabel}]");
+            segmentIndex++;
+        }
+
+        if (segmentLabels.Count == 0)
+            return null;
+
+        string outputLabel = $"{labelPrefix}_out";
+        if (segmentLabels.Count == 1)
+        {
+            filters.Add($"{segmentLabels[0]}anull[{outputLabel}]");
+        }
+        else
+        {
+            filters.Add($"{string.Concat(segmentLabels)}concat=n={segmentLabels.Count}:v=0:a=1[{outputLabel}]");
+        }
+
+        string gainLabel = $"{labelPrefix}_gain";
+        string gainValue = Math.Clamp(gain, 0.0, 2.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        filters.Add($"[{outputLabel}]volume={gainValue}[{gainLabel}]");
+        return gainLabel;
+    }
+
+    private static string ApplyPolish(
+        List<string> filters,
+        string inputLabel,
+        AudioPolishMode polishMode)
+    {
+        if (polishMode != AudioPolishMode.BalancedAndNormalized)
+            return inputLabel;
+
+        const string loudnormArgs = "I=-16:LRA=11:TP=-1.5";
+        string polishedLabel = "audio_polished";
+        filters.Add($"[{inputLabel}]loudnorm={loudnormArgs}[{polishedLabel}]");
+        return polishedLabel;
+    }
+}
