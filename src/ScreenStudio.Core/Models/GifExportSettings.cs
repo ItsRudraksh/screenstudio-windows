@@ -9,6 +9,14 @@ public sealed class GifExportSettings
     public GifDitherMode DitherMode { get; set; } = GifDitherMode.Bayer;
 
     public bool LoopForever { get; set; } = true;
+
+    public GifExportSettings Clone() => new()
+    {
+        Fps = Fps,
+        MaxWidth = MaxWidth,
+        DitherMode = DitherMode,
+        LoopForever = LoopForever,
+    };
 }
 
 public enum GifDitherMode

@@ -4,7 +4,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="ScreenStudio — Export">
 
-    <Grid Padding="24" RowDefinitions="*,Auto"
+    <Grid x:Name="RootGrid"
+          Padding="24" RowDefinitions="*,Auto"
           Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
 
         <!-- ── Main content: preview + settings ─────────────────────────── -->
@@ -257,6 +258,97 @@
                                        FontSize="12" />
                         </StackPanel>
 
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Reusable Preset" />
+                        <ComboBox x:Name="ReusablePresetCombo"
+                                  PlaceholderText="Current settings"
+                                  SelectionChanged="OnReusablePresetSelectionChanged"
+                                  DisplayMemberPath="Name"
+                                  HorizontalAlignment="Stretch" />
+
+                        <Grid ColumnDefinitions="Auto,Auto,Auto,*"
+                              RowDefinitions="Auto,Auto"
+                              ColumnSpacing="8"
+                              RowSpacing="8">
+                            <Button x:Name="SaveReusablePresetButton"
+                                    Content="Save As..."
+                                    Click="OnSaveReusablePresetClick" />
+                            <Button x:Name="UpdateReusablePresetButton"
+                                    Grid.Column="1"
+                                    Content="Update"
+                                    Click="OnUpdateReusablePresetClick"
+                                    IsEnabled="False" />
+                            <Button x:Name="DeleteReusablePresetButton"
+                                    Grid.Column="2"
+                                    Content="Delete"
+                                    Click="OnDeleteReusablePresetClick"
+                                    IsEnabled="False" />
+                            <TextBlock x:Name="ReusablePresetDirtyText"
+                                       Grid.Column="3"
+                                       Text="Unsaved changes"
+                                       Visibility="Collapsed"
+                                       HorizontalAlignment="Right"
+                                       VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12" />
+
+                            <Button x:Name="ImportReusablePresetButton"
+                                    Grid.Row="1"
+                                    Content="Import..."
+                                    Click="OnImportReusablePresetClick" />
+                            <Button x:Name="ExportReusablePresetButton"
+                                    Grid.Row="1"
+                                    Grid.Column="1"
+                                    Content="Export..."
+                                    Click="OnExportReusablePresetClick"
+                                    IsEnabled="False" />
+                            <Button x:Name="OpenPresetFolderButton"
+                                    Grid.Row="1"
+                                    Grid.Column="2"
+                                    Content="Open Folder"
+                                    Click="OnOpenPresetFolderClick" />
+                        </Grid>
+
+                        <TextBlock x:Name="ReusablePresetStatusText"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FontSize="12"
+                                   TextWrapping="WrapWholeWords"
+                                   Visibility="Collapsed" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Platform Preset" />
+                        <ComboBox x:Name="PlatformPresetCombo"
+                                  SelectedIndex="0"
+                                  SelectionChanged="OnPlatformPresetChanged"
+                                  HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Custom" />
+                            <ComboBoxItem Content="YouTube" />
+                            <ComboBoxItem Content="Twitter / X" />
+                            <ComboBoxItem Content="Shorts" />
+                            <ComboBoxItem Content="Reels" />
+                        </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Layout" />
+                        <ComboBox x:Name="LayoutCombo"
+                                  SelectedIndex="0"
+                                  SelectionChanged="OnSettingChanged"
+                                  HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Source Default" />
+                            <ComboBoxItem Content="Vertical 9:16" />
+                        </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Resolved Output" />
+                        <TextBlock x:Name="OutputSummaryText"
+                                   Text="--"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FontSize="12" />
                     </StackPanel>
 
                     <!-- Output Format -->

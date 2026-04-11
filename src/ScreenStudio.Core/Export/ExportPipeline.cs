@@ -48,15 +48,15 @@ public sealed class ExportPipeline
             session.ClickEvents, settings, smoother, meta.Width, meta.Height);
 
         // 3. Determine output parameters
-        var renderPlan = ExportRenderPlanResolver.Resolve(settings, meta.TargetFps);
+        var renderPlan = ExportRenderPlanResolver.Resolve(settings, meta.TargetFps, meta.Width, meta.Height);
         int fps = renderPlan.RenderFps;
         int expectedFrames = (int)Math.Ceiling(timelineMapper.EditedDurationMs / 1000.0 * fps);
         if (expectedFrames <= 0) expectedFrames = 1;
 
         // 4. Initialize compositor
-        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings);
-        int canvasW = compositor.CanvasWidth;
-        int canvasH = compositor.CanvasHeight;
+        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
+        int canvasW = renderPlan.OutputWidth;
+        int canvasH = renderPlan.OutputHeight;
 
         // 5. Allocate reusable buffers (zero per-frame GC allocations)
         byte[] outputBuffer = new byte[canvasW * canvasH * 4];

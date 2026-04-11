@@ -1,4 +1,5 @@
 using SkiaSharp;
+using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 
 namespace ScreenStudio.Core.Compositing;
@@ -50,30 +51,31 @@ public sealed class WebcamRenderer : IDisposable
         _clipPath = new SKPath();
     }
 
-    public SKRect GetBaseDestinationRect(int canvasWidth, int canvasHeight, int padding)
+    public SKRect GetBaseDestinationRect(OutputRectF safeRect)
     {
-        int pipDiameter = (int)(_settings.WebcamSizePercent * canvasWidth);
+        int pipDiameter = (int)(_settings.WebcamSizePercent * safeRect.Width);
+        pipDiameter = Math.Max(64, pipDiameter);
         int pipX;
         int pipY;
 
         switch (_settings.WebcamPosition)
         {
             case WebcamPosition.BottomLeft:
-                pipX = padding + LayoutMargin;
-                pipY = canvasHeight - padding - pipDiameter - LayoutMargin;
+                pipX = (int)(safeRect.Left + LayoutMargin);
+                pipY = (int)(safeRect.Bottom - pipDiameter - LayoutMargin);
                 break;
             case WebcamPosition.BottomRight:
-                pipX = canvasWidth - padding - pipDiameter - LayoutMargin;
-                pipY = canvasHeight - padding - pipDiameter - LayoutMargin;
+                pipX = (int)(safeRect.Right - pipDiameter - LayoutMargin);
+                pipY = (int)(safeRect.Bottom - pipDiameter - LayoutMargin);
                 break;
             case WebcamPosition.TopLeft:
-                pipX = padding + LayoutMargin;
-                pipY = padding + LayoutMargin;
+                pipX = (int)(safeRect.Left + LayoutMargin);
+                pipY = (int)(safeRect.Top + LayoutMargin);
                 break;
             case WebcamPosition.TopRight:
             default:
-                pipX = canvasWidth - padding - pipDiameter - LayoutMargin;
-                pipY = padding + LayoutMargin;
+                pipX = (int)(safeRect.Right - pipDiameter - LayoutMargin);
+                pipY = (int)(safeRect.Top + LayoutMargin);
                 break;
         }
 

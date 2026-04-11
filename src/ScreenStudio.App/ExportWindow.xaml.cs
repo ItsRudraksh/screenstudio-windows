@@ -5,6 +5,8 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
+using ScreenStudio.Core.Presets;
+using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Pickers;
@@ -17,16 +19,25 @@ namespace ScreenStudio.App;
 public sealed partial class ExportWindow : Window
 {
     private readonly string _sessionDir;
+    private readonly ExportPresetStore _presetStore;
     private RecordingSessionData? _sessionData;
     private CancellationTokenSource? _cts;
+    private ExportSettings _currentSettings = new();
+    private IReadOnlyList<ExportPresetSummary> _presetSummaries = Array.Empty<ExportPresetSummary>();
     private bool _isExporting;
     private bool _ready;  // true once InitializeComponent has fully run
     private bool _timelineUiUpdating;
+    private bool _isSyncingPresetUi;
+    private bool _isSyncingSettingsUi;
+    private bool _isReusablePresetDirty;
+    private string? _selectedReusablePresetId;
     private string? _sessionLoadError;
 
     public ExportWindow(string sessionDir)
     {
         _sessionDir = sessionDir;
+        _presetStore = ExportPresetStore.CreateDefault();
+
         InitializeComponent();
         _ready = true;  // all named controls are now instantiated
 
@@ -41,6 +52,7 @@ public sealed partial class ExportWindow : Window
             {
                 WebcamPipSection.Visibility = Visibility.Visible;
             }
+
             RefreshTimelineUi();
             RefreshAudioUi();
         }
@@ -52,8 +64,9 @@ public sealed partial class ExportWindow : Window
             ExportBtn.IsEnabled = false;
         }
 
-        // Sync label text with initial slider values now that controls exist
-        OnSettingChanged(this, EventArgs.Empty);
+        CaptureSettingsFromControls(trackPresetDirty: false);
+        RefreshDisplayState();
+        LoadReusablePresets();
 
         if (_sessionLoadError is null)
         {
@@ -65,33 +78,45 @@ public sealed partial class ExportWindow : Window
 
     private void OnSettingChanged(object sender, object e)
     {
-        // Guard: events fire per-control during InitializeComponent before all elements exist
-        if (!_ready) return;
+        if (!_ready || _isSyncingSettingsUi)
+            return;
 
-        bool isGif = FormatCombo.SelectedIndex == 1;
+        MaybeResetPlatformPreset(sender);
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+    }
 
-        PaddingValueText.Text  = $"{(int)PaddingSlider.Value} px";
-        CornerValueText.Text   = $"{(int)CornerRadiusSlider.Value} px";
-        ZoomValueText.Text     = $"{ZoomLevelSlider.Value:F1}×";
-        BitrateValueText.Text  = $"{(int)BitrateSlider.Value} Mbps";
-        MotionBlurValueText.Text = $"{MotionBlurIntensitySlider.Value * 100:F0}%";
-        KeyboardHudDurationValueText.Text = $"{(int)KeyboardHudDurationSlider.Value} ms";
-        WebcamSizeValueText.Text = $"{(int)WebcamSizeSlider.Value}%";
-        GifFpsValueText.Text = $"{(int)GifFpsSlider.Value} fps";
-        GifWidthValueText.Text = $"{(int)GifWidthSlider.Value} px";
-        SystemAudioGainValueText.Text = $"{SystemAudioGainSlider.Value:F0}%";
-        MicrophoneAudioGainValueText.Text = $"{MicrophoneAudioGainSlider.Value:F0}%";
+    private void OnPlatformPresetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || _isSyncingPresetUi || _isSyncingSettingsUi)
+            return;
 
-        GifSettingsSection.Visibility = isGif ? Visibility.Visible : Visibility.Collapsed;
-        BitrateSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
-        AudioSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
-        ExportBtn.Content = isGif ? "🎬  Export GIF" : "🎬  Export Video";
+        ApplySelectedPlatformPreset();
+        if (_selectedReusablePresetId is not null)
+            _isReusablePresetDirty = true;
 
-        SystemAudioGainSlider.IsEnabled = SystemAudioToggle.IsOn && SystemAudioToggle.IsEnabled;
-        MicrophoneAudioGainSlider.IsEnabled = MicrophoneAudioToggle.IsOn && MicrophoneAudioToggle.IsEnabled;
-        AudioPolishCombo.IsEnabled = !isGif
-            && ((SystemAudioToggle.IsEnabled && SystemAudioToggle.IsOn)
-            || (MicrophoneAudioToggle.IsEnabled && MicrophoneAudioToggle.IsOn));
+        RefreshDisplayState();
+        _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+    }
+
+    private void OnReusablePresetSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || _isSyncingPresetUi)
+            return;
+
+        if (ReusablePresetCombo.SelectedItem is not ExportPresetSummary summary)
+            return;
+
+        try
+        {
+            ApplyReusablePresetDocument(_presetStore.Load(summary.PresetId), $"Loaded preset \"{summary.Name}\".");
+            _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        }
+        catch (Exception ex)
+        {
+            SetReusablePresetStatus($"Preset load failed: {ex.Message}");
+            LoadReusablePresets();
+        }
     }
 
     private void OnPlayheadValueChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -146,6 +171,136 @@ public sealed partial class ExportWindow : Window
     private async void OnResetEditsClick(object sender, RoutedEventArgs e)
         => await ApplyTimelineEditAsync(doc => doc.Reset());
 
+    private async void OnSaveReusablePresetClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string? name = await PromptForPresetNameAsync();
+            if (name is null)
+                return;
+
+            var created = _presetStore.Create(name, BuildSettings());
+            ApplyReusablePresetDocument(created, $"Saved preset \"{created.Name}\".");
+        }
+        catch (Exception ex)
+        {
+            SetReusablePresetStatus($"Preset save failed: {ex.Message}");
+        }
+    }
+
+    private void OnUpdateReusablePresetClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedReusablePresetId is null)
+            return;
+
+        try
+        {
+            var updated = _presetStore.Update(_selectedReusablePresetId, BuildSettings());
+            ApplyReusablePresetDocument(updated, $"Updated preset \"{updated.Name}\".");
+        }
+        catch (Exception ex)
+        {
+            SetReusablePresetStatus($"Preset update failed: {ex.Message}");
+        }
+    }
+
+    private async void OnDeleteReusablePresetClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedReusablePresetId is null)
+            return;
+
+        ExportPresetSummary? selectedSummary = _presetSummaries
+            .FirstOrDefault(p => string.Equals(p.PresetId, _selectedReusablePresetId, StringComparison.Ordinal));
+        string presetName = selectedSummary?.Name ?? _selectedReusablePresetId;
+
+        bool confirmed = await ConfirmDeleteReusablePresetAsync(presetName);
+        if (!confirmed)
+            return;
+
+        try
+        {
+            _presetStore.Delete(_selectedReusablePresetId);
+            _selectedReusablePresetId = null;
+            _isReusablePresetDirty = false;
+            LoadReusablePresets();
+            SetReusablePresetStatus($"Deleted preset \"{presetName}\".");
+        }
+        catch (Exception ex)
+        {
+            SetReusablePresetStatus($"Preset delete failed: {ex.Message}");
+        }
+    }
+
+    private async void OnImportReusablePresetClick(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        InitializePicker(picker);
+        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+        picker.FileTypeFilter.Add(".json");
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+            return;
+
+        try
+        {
+            var imported = _presetStore.ImportFromFile(file.Path);
+            ApplyReusablePresetDocument(imported, $"Imported preset \"{imported.Name}\".");
+            _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        }
+        catch (Exception ex)
+        {
+            SetReusablePresetStatus($"Preset import failed: {ex.Message}");
+        }
+    }
+
+    private async void OnExportReusablePresetClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedReusablePresetId is null)
+            return;
+
+        ExportPresetSummary? selectedSummary = _presetSummaries
+            .FirstOrDefault(p => string.Equals(p.PresetId, _selectedReusablePresetId, StringComparison.Ordinal));
+
+        var picker = new FileSavePicker();
+        InitializePicker(picker);
+        picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+        picker.SuggestedFileName = SanitizeFileName(selectedSummary?.Name ?? "screenstudio-preset");
+        picker.FileTypeChoices.Add("Preset JSON", new List<string> { ".json" });
+
+        var file = await picker.PickSaveFileAsync();
+        if (file is null)
+            return;
+
+        try
+        {
+            var exported = _presetStore.ExportToFile(_selectedReusablePresetId, file.Path);
+            SetReusablePresetStatus($"Exported preset \"{exported.Name}\".");
+        }
+        catch (Exception ex)
+        {
+            SetReusablePresetStatus($"Preset export failed: {ex.Message}");
+        }
+    }
+
+    private void OnOpenPresetFolderClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(_presetStore.PresetDirectory);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{_presetStore.PresetDirectory}\"",
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            SetReusablePresetStatus($"Could not open preset folder: {ex.Message}");
+        }
+    }
+
     // ── Preview generation ────────────────────────────────────────────────────
 
     private async Task GeneratePreviewAsync(double? editedMs = null)
@@ -185,12 +340,12 @@ public sealed partial class ExportWindow : Window
         }
     }
 
-
     // ── Export ────────────────────────────────────────────────────────────────
 
     private async void OnExportClick(object sender, RoutedEventArgs e)
     {
-        if (_isExporting) return;
+        if (_isExporting)
+            return;
 
         // Pick output path via file save dialog
         var savePicker = new FileSavePicker();
@@ -198,7 +353,7 @@ public sealed partial class ExportWindow : Window
         WinRT.Interop.InitializeWithWindow.Initialize(savePicker, hwnd);
 
         bool isGif = FormatCombo.SelectedIndex == 1;
-        savePicker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.VideosLibrary;
+        savePicker.SuggestedStartLocation = PickerLocationId.VideosLibrary;
         savePicker.SuggestedFileName = "screenstudio_export";
 
         if (isGif)
@@ -211,16 +366,16 @@ public sealed partial class ExportWindow : Window
         }
 
         var file = await savePicker.PickSaveFileAsync();
-        if (file is null) return;
+        if (file is null)
+            return;
 
-        // Begin export
         _isExporting = true;
         _cts = new CancellationTokenSource();
 
         ExportBtn.IsEnabled = false;
         CancelButton.IsEnabled = true;
         ExportProgress.Value = 0;
-        ExportStatusText.Text = "Exporting…";
+        ExportStatusText.Text = "Exporting...";
 
         try
         {
@@ -232,14 +387,14 @@ public sealed partial class ExportWindow : Window
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     ExportProgress.Value = p;
-                    ExportStatusText.Text = $"Exporting… {p * 100:F0}%";
+                    ExportStatusText.Text = $"Exporting... {p * 100:F0}%";
                 });
             });
 
             await pipeline.ExportAsync(
                 _sessionDir, file.Path, settings, progress, _cts.Token);
 
-            ExportStatusText.Text = $"✅ Exported to: {file.Path}";
+            ExportStatusText.Text = $"Exported to: {file.Path}";
             ExportProgress.Value = 1;
         }
         catch (OperationCanceledException)
@@ -249,7 +404,7 @@ public sealed partial class ExportWindow : Window
         }
         catch (Exception ex)
         {
-            ExportStatusText.Text = $"❌ Export failed: {ex.Message}";
+            ExportStatusText.Text = $"Export failed: {ex.Message}";
         }
         finally
         {
@@ -268,38 +423,122 @@ public sealed partial class ExportWindow : Window
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private ExportSettings BuildSettings() => new ExportSettings
+    private ExportSettings BuildSettings()
     {
-        Padding = (int)PaddingSlider.Value,
-        CornerRadius = (float)CornerRadiusSlider.Value,
-        ZoomEnabled = ZoomToggle.IsOn,
-        ZoomLevel = (float)ZoomLevelSlider.Value,
-        ClickIndicatorEnabled = ClickIndicatorToggle.IsOn,
-        CursorIdleHideEnabled = CursorIdleHideToggle.IsOn,
-        MotionBlurEnabled = MotionBlurToggle.IsOn,
-        MotionBlurIntensity = (float)MotionBlurIntensitySlider.Value,
-        KeyboardHudEnabled = KeyboardHudToggle.IsOn,
-        KeyboardHudDurationMs = (int)KeyboardHudDurationSlider.Value,
-        WebcamPipEnabled  = WebcamPipToggle.IsOn,
-        WebcamReactivePipEnabled = WebcamReactiveToggle.IsOn,
-        WebcamShape       = WebcamShapeCombo.SelectedIndex == 0 ? WebcamShape.Circle : WebcamShape.RoundedRect,
-        WebcamPosition    = (WebcamPosition)WebcamPositionCombo.SelectedIndex,
-        WebcamSizePercent = (float)(WebcamSizeSlider.Value / 100.0),
-        SystemAudioEnabled = SystemAudioToggle.IsOn,
-        MicrophoneAudioEnabled = MicrophoneAudioToggle.IsOn,
-        SystemAudioGain = (float)(SystemAudioGainSlider.Value / 100.0),
-        MicrophoneAudioGain = (float)(MicrophoneAudioGainSlider.Value / 100.0),
-        AudioPolishMode = (AudioPolishMode)AudioPolishCombo.SelectedIndex,
-        OutputBitrateMbps = (int)BitrateSlider.Value,
-        OutputFormat = FormatCombo.SelectedIndex == 1 ? ExportFormat.Gif : ExportFormat.Mp4,
-        Gif = new GifExportSettings
+        CaptureSettingsFromControls(trackPresetDirty: false);
+        return _currentSettings.Clone();
+    }
+
+    private void CaptureSettingsFromControls(bool trackPresetDirty)
+    {
+        _currentSettings.Padding = (int)PaddingSlider.Value;
+        _currentSettings.CornerRadius = (float)CornerRadiusSlider.Value;
+        _currentSettings.ZoomEnabled = ZoomToggle.IsOn;
+        _currentSettings.ZoomLevel = (float)ZoomLevelSlider.Value;
+        _currentSettings.ClickIndicatorEnabled = ClickIndicatorToggle.IsOn;
+        _currentSettings.CursorIdleHideEnabled = CursorIdleHideToggle.IsOn;
+        _currentSettings.MotionBlurEnabled = MotionBlurToggle.IsOn;
+        _currentSettings.MotionBlurIntensity = (float)MotionBlurIntensitySlider.Value;
+        _currentSettings.KeyboardHudEnabled = KeyboardHudToggle.IsOn;
+        _currentSettings.KeyboardHudDurationMs = (int)KeyboardHudDurationSlider.Value;
+        _currentSettings.WebcamPipEnabled = WebcamPipSection.Visibility == Visibility.Visible
+            ? WebcamPipToggle.IsOn
+            : _currentSettings.WebcamPipEnabled;
+        _currentSettings.WebcamReactivePipEnabled = WebcamPipSection.Visibility == Visibility.Visible
+            ? WebcamReactiveToggle.IsOn
+            : _currentSettings.WebcamReactivePipEnabled;
+        _currentSettings.WebcamShape = WebcamShapeCombo.SelectedIndex == 0 ? WebcamShape.Circle : WebcamShape.RoundedRect;
+        _currentSettings.WebcamPosition = (WebcamPosition)WebcamPositionCombo.SelectedIndex;
+        _currentSettings.WebcamSizePercent = (float)(WebcamSizeSlider.Value / 100.0);
+        _currentSettings.SystemAudioEnabled = SystemAudioToggle.IsEnabled
+            ? SystemAudioToggle.IsOn
+            : _currentSettings.SystemAudioEnabled;
+        _currentSettings.MicrophoneAudioEnabled = MicrophoneAudioToggle.IsEnabled
+            ? MicrophoneAudioToggle.IsOn
+            : _currentSettings.MicrophoneAudioEnabled;
+        _currentSettings.SystemAudioGain = SystemAudioGainSlider.IsEnabled
+            ? (float)(SystemAudioGainSlider.Value / 100.0)
+            : _currentSettings.SystemAudioGain;
+        _currentSettings.MicrophoneAudioGain = MicrophoneAudioGainSlider.IsEnabled
+            ? (float)(MicrophoneAudioGainSlider.Value / 100.0)
+            : _currentSettings.MicrophoneAudioGain;
+        _currentSettings.AudioPolishMode = (AudioPolishMode)AudioPolishCombo.SelectedIndex;
+        _currentSettings.OutputLayoutPreset = (OutputLayoutPreset)LayoutCombo.SelectedIndex;
+        _currentSettings.OutputBitrateMbps = (int)BitrateSlider.Value;
+        _currentSettings.OutputFormat = FormatCombo.SelectedIndex == 1 ? ExportFormat.Gif : ExportFormat.Mp4;
+        _currentSettings.Gif = new GifExportSettings
         {
             Fps = (int)GifFpsSlider.Value,
             MaxWidth = (int)GifWidthSlider.Value,
             DitherMode = GifDitherMode.Bayer,
             LoopForever = true,
-        },
-    };
+        };
+
+        var platformPreset = (PlatformExportPreset)PlatformPresetCombo.SelectedIndex;
+        if (platformPreset != PlatformExportPreset.Custom)
+        {
+            var defaults = PlatformExportPresetResolver.Resolve(platformPreset);
+            _currentSettings.PlatformExportPreset = platformPreset;
+            _currentSettings.OutputLayoutPreset = defaults.LayoutPreset;
+            _currentSettings.OutputWidth = defaults.OutputWidth;
+            _currentSettings.OutputHeight = defaults.OutputHeight;
+            _currentSettings.OutputFps = defaults.OutputFps;
+            _currentSettings.OutputBitrateMbps = defaults.OutputBitrateMbps;
+            _currentSettings.OutputFormat = defaults.OutputFormat;
+        }
+        else
+        {
+            _currentSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+        }
+
+        if (trackPresetDirty && _selectedReusablePresetId is not null)
+            _isReusablePresetDirty = true;
+
+        UpdateReusablePresetUiState();
+    }
+
+    private void SyncControlsFromCurrentSettings()
+    {
+        _isSyncingPresetUi = true;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            PaddingSlider.Value = _currentSettings.Padding;
+            CornerRadiusSlider.Value = _currentSettings.CornerRadius;
+            ZoomToggle.IsOn = _currentSettings.ZoomEnabled;
+            ZoomLevelSlider.Value = _currentSettings.ZoomLevel;
+            ClickIndicatorToggle.IsOn = _currentSettings.ClickIndicatorEnabled;
+            CursorIdleHideToggle.IsOn = _currentSettings.CursorIdleHideEnabled;
+            MotionBlurToggle.IsOn = _currentSettings.MotionBlurEnabled;
+            MotionBlurIntensitySlider.Value = _currentSettings.MotionBlurIntensity;
+            KeyboardHudToggle.IsOn = _currentSettings.KeyboardHudEnabled;
+            KeyboardHudDurationSlider.Value = _currentSettings.KeyboardHudDurationMs;
+            WebcamPipToggle.IsOn = _currentSettings.WebcamPipEnabled;
+            WebcamReactiveToggle.IsOn = _currentSettings.WebcamReactivePipEnabled;
+            WebcamShapeCombo.SelectedIndex = _currentSettings.WebcamShape == WebcamShape.Circle ? 0 : 1;
+            WebcamPositionCombo.SelectedIndex = (int)_currentSettings.WebcamPosition;
+            WebcamSizeSlider.Value = Math.Clamp(_currentSettings.WebcamSizePercent * 100.0, WebcamSizeSlider.Minimum, WebcamSizeSlider.Maximum);
+            PlatformPresetCombo.SelectedIndex = (int)_currentSettings.PlatformExportPreset;
+            LayoutCombo.SelectedIndex = (int)_currentSettings.OutputLayoutPreset;
+            FormatCombo.SelectedIndex = _currentSettings.OutputFormat == ExportFormat.Gif ? 1 : 0;
+            GifFpsSlider.Value = Math.Clamp(_currentSettings.Gif?.Fps ?? 12, GifFpsSlider.Minimum, GifFpsSlider.Maximum);
+            GifWidthSlider.Value = Math.Clamp(_currentSettings.Gif?.MaxWidth ?? 640, GifWidthSlider.Minimum, GifWidthSlider.Maximum);
+            BitrateSlider.Value = Math.Clamp(_currentSettings.OutputBitrateMbps, BitrateSlider.Minimum, BitrateSlider.Maximum);
+            SystemAudioToggle.IsOn = _currentSettings.SystemAudioEnabled;
+            MicrophoneAudioToggle.IsOn = _currentSettings.MicrophoneAudioEnabled;
+            SystemAudioGainSlider.Value = Math.Clamp(_currentSettings.SystemAudioGain * 100.0, SystemAudioGainSlider.Minimum, SystemAudioGainSlider.Maximum);
+            MicrophoneAudioGainSlider.Value = Math.Clamp(_currentSettings.MicrophoneAudioGain * 100.0, MicrophoneAudioGainSlider.Minimum, MicrophoneAudioGainSlider.Maximum);
+            AudioPolishCombo.SelectedIndex = (int)_currentSettings.AudioPolishMode;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = false;
+            _isSyncingPresetUi = false;
+        }
+
+        RefreshAudioUi();
+        RefreshDisplayState();
+    }
 
     private async Task ApplyTimelineEditAsync(Func<TimelineEditDocument, TimelineEditDocument> edit)
     {
@@ -370,14 +609,246 @@ public sealed partial class ExportWindow : Window
         bool hasSystemAudio = _sessionData?.SystemAudioPath is not null;
         bool hasMicAudio = _sessionData?.MicAudioPath is not null;
 
-        SystemAudioToggle.IsEnabled = hasSystemAudio;
-        SystemAudioToggle.IsOn = hasSystemAudio;
-        SystemAudioLabel.Text = hasSystemAudio ? "System Audio" : "System Audio (not recorded)";
-        SystemAudioGainSlider.IsEnabled = hasSystemAudio;
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            SystemAudioToggle.IsEnabled = hasSystemAudio;
+            SystemAudioToggle.IsOn = hasSystemAudio ? SystemAudioToggle.IsOn : false;
+            SystemAudioLabel.Text = hasSystemAudio ? "System Audio" : "System Audio (not recorded)";
+            SystemAudioGainSlider.IsEnabled = hasSystemAudio;
 
-        MicrophoneAudioToggle.IsEnabled = hasMicAudio;
-        MicrophoneAudioToggle.IsOn = hasMicAudio;
-        MicrophoneAudioLabel.Text = hasMicAudio ? "Microphone" : "Microphone (not recorded)";
-        MicrophoneAudioGainSlider.IsEnabled = hasMicAudio;
+            MicrophoneAudioToggle.IsEnabled = hasMicAudio;
+            MicrophoneAudioToggle.IsOn = hasMicAudio ? MicrophoneAudioToggle.IsOn : false;
+            MicrophoneAudioLabel.Text = hasMicAudio ? "Microphone" : "Microphone (not recorded)";
+            MicrophoneAudioGainSlider.IsEnabled = hasMicAudio;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+    }
+
+    private void ApplySelectedPlatformPreset()
+    {
+        var preset = (PlatformExportPreset)PlatformPresetCombo.SelectedIndex;
+        if (preset == PlatformExportPreset.Custom)
+        {
+            _currentSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+            return;
+        }
+
+        var defaults = PlatformExportPresetResolver.Resolve(preset);
+        _currentSettings.PlatformExportPreset = preset;
+        _currentSettings.OutputLayoutPreset = defaults.LayoutPreset;
+        _currentSettings.OutputWidth = defaults.OutputWidth;
+        _currentSettings.OutputHeight = defaults.OutputHeight;
+        _currentSettings.OutputFps = defaults.OutputFps;
+        _currentSettings.OutputBitrateMbps = defaults.OutputBitrateMbps;
+        _currentSettings.OutputFormat = defaults.OutputFormat;
+        SyncControlsFromCurrentSettings();
+    }
+
+    private void MaybeResetPlatformPreset(object sender)
+    {
+        if (_isSyncingPresetUi || PlatformPresetCombo.SelectedIndex == 0)
+            return;
+
+        if (ReferenceEquals(sender, LayoutCombo)
+            || ReferenceEquals(sender, FormatCombo)
+            || ReferenceEquals(sender, BitrateSlider))
+        {
+            _isSyncingPresetUi = true;
+            try
+            {
+                PlatformPresetCombo.SelectedIndex = 0;
+            }
+            finally
+            {
+                _isSyncingPresetUi = false;
+            }
+
+            _currentSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+        }
+    }
+
+    private void RefreshDisplayState()
+    {
+        bool isGif = FormatCombo.SelectedIndex == 1;
+
+        PaddingValueText.Text = $"{(int)PaddingSlider.Value} px";
+        CornerValueText.Text = $"{(int)CornerRadiusSlider.Value} px";
+        ZoomValueText.Text = $"{ZoomLevelSlider.Value:F1}x";
+        BitrateValueText.Text = $"{(int)BitrateSlider.Value} Mbps";
+        MotionBlurValueText.Text = $"{MotionBlurIntensitySlider.Value * 100:F0}%";
+        KeyboardHudDurationValueText.Text = $"{(int)KeyboardHudDurationSlider.Value} ms";
+        WebcamSizeValueText.Text = $"{(int)WebcamSizeSlider.Value}%";
+        GifFpsValueText.Text = $"{(int)GifFpsSlider.Value} fps";
+        GifWidthValueText.Text = $"{(int)GifWidthSlider.Value} px";
+        SystemAudioGainValueText.Text = $"{SystemAudioGainSlider.Value:F0}%";
+        MicrophoneAudioGainValueText.Text = $"{MicrophoneAudioGainSlider.Value:F0}%";
+
+        GifSettingsSection.Visibility = isGif ? Visibility.Visible : Visibility.Collapsed;
+        BitrateSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
+        AudioSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
+        ExportBtn.Content = isGif ? "Export GIF" : "Export Video";
+
+        SystemAudioGainSlider.IsEnabled = SystemAudioToggle.IsOn && SystemAudioToggle.IsEnabled;
+        MicrophoneAudioGainSlider.IsEnabled = MicrophoneAudioToggle.IsOn && MicrophoneAudioToggle.IsEnabled;
+        AudioPolishCombo.IsEnabled = !isGif
+            && ((SystemAudioToggle.IsEnabled && SystemAudioToggle.IsOn)
+            || (MicrophoneAudioToggle.IsEnabled && MicrophoneAudioToggle.IsOn));
+
+        UpdateOutputSummary();
+        UpdateReusablePresetUiState();
+    }
+
+    private void UpdateOutputSummary()
+    {
+        if (_sessionData is null)
+        {
+            OutputSummaryText.Text = "--";
+            return;
+        }
+
+        var settings = BuildSettings();
+        var plan = ExportRenderPlanResolver.Resolve(
+            settings,
+            _sessionData.Metadata.TargetFps,
+            _sessionData.Metadata.Width,
+            _sessionData.Metadata.Height);
+
+        string formatLabel = plan.IsGif ? "GIF" : "MP4";
+        OutputSummaryText.Text = $"{plan.OutputWidth} x {plan.OutputHeight} · {formatLabel} · {plan.RenderFps} fps";
+    }
+
+    private void ApplyReusablePresetDocument(ExportPresetDocument document, string statusMessage)
+    {
+        _currentSettings = document.Settings.Clone();
+        _selectedReusablePresetId = document.PresetId;
+        _isReusablePresetDirty = false;
+        LoadReusablePresets();
+        SyncControlsFromCurrentSettings();
+        SetReusablePresetStatus(statusMessage);
+    }
+
+    private void LoadReusablePresets()
+    {
+        var result = _presetStore.List();
+        _presetSummaries = result.Presets;
+
+        if (_selectedReusablePresetId is not null
+            && !_presetSummaries.Any(p => string.Equals(p.PresetId, _selectedReusablePresetId, StringComparison.Ordinal)))
+        {
+            _selectedReusablePresetId = null;
+            _isReusablePresetDirty = false;
+        }
+
+        _isSyncingPresetUi = true;
+        try
+        {
+            ReusablePresetCombo.ItemsSource = _presetSummaries;
+            ReusablePresetCombo.SelectedItem = _presetSummaries
+                .FirstOrDefault(p => string.Equals(p.PresetId, _selectedReusablePresetId, StringComparison.Ordinal));
+        }
+        finally
+        {
+            _isSyncingPresetUi = false;
+        }
+
+        UpdateReusablePresetUiState();
+
+        if (result.Warnings.Count > 0)
+        {
+            SetReusablePresetStatus($"Skipped {result.Warnings.Count} invalid preset file(s).");
+        }
+        else if (_selectedReusablePresetId is null && string.IsNullOrWhiteSpace(ReusablePresetStatusText.Text))
+        {
+            SetReusablePresetStatus(null);
+        }
+    }
+
+    private void UpdateReusablePresetUiState()
+    {
+        bool hasSelectedPreset = _selectedReusablePresetId is not null;
+        UpdateReusablePresetButton.IsEnabled = hasSelectedPreset && _isReusablePresetDirty;
+        DeleteReusablePresetButton.IsEnabled = hasSelectedPreset;
+        ExportReusablePresetButton.IsEnabled = hasSelectedPreset;
+        ReusablePresetDirtyText.Visibility = hasSelectedPreset && _isReusablePresetDirty
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void SetReusablePresetStatus(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+        {
+            ReusablePresetStatusText.Text = string.Empty;
+            ReusablePresetStatusText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ReusablePresetStatusText.Text = status;
+        ReusablePresetStatusText.Visibility = Visibility.Visible;
+    }
+
+    private async Task<string?> PromptForPresetNameAsync()
+    {
+        var nameBox = new TextBox
+        {
+            PlaceholderText = "Preset name",
+        };
+
+        var dialog = new ContentDialog
+        {
+            Title = "Save reusable preset",
+            Content = nameBox,
+            PrimaryButtonText = "Save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot,
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary)
+            return null;
+
+        string name = nameBox.Text?.Trim() ?? string.Empty;
+        if (name.Length == 0)
+            throw new InvalidOperationException("Preset name cannot be empty.");
+
+        return name;
+    }
+
+    private async Task<bool> ConfirmDeleteReusablePresetAsync(string presetName)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Delete reusable preset",
+            Content = $"Delete preset \"{presetName}\"?",
+            PrimaryButtonText = "Delete",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootGrid.XamlRoot,
+        };
+
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private void InitializePicker(object picker)
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+    }
+
+    private static string SanitizeFileName(string value)
+    {
+        char[] invalidChars = Path.GetInvalidFileNameChars();
+        var sanitized = new string(value
+            .Select(ch => invalidChars.Contains(ch) ? '_' : ch)
+            .ToArray())
+            .Trim();
+
+        return sanitized.Length == 0 ? "screenstudio-preset" : sanitized;
     }
 }

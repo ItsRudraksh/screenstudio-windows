@@ -1,4 +1,5 @@
 using SkiaSharp;
+using ScreenStudio.Core.Export;
 
 namespace ScreenStudio.Core.Compositing;
 
@@ -49,8 +50,7 @@ public sealed class KeyboardHudRenderer : IDisposable
     /// <param name="canvasWidth">Total canvas width in pixels.</param>
     /// <param name="canvasHeight">Total canvas height in pixels.</param>
     /// <param name="bottomMargin">Distance from canvas bottom edge to pill bottom.</param>
-    public void Draw(SKCanvas canvas, string displayText,
-                     int canvasWidth, int canvasHeight, float bottomMargin)
+    public void Draw(SKCanvas canvas, string displayText, OutputRectF safeRect, float bottomMargin)
     {
         // Measure text bounds
         var textBounds = new SKRect();
@@ -63,8 +63,8 @@ public sealed class KeyboardHudRenderer : IDisposable
         float pillHeight = textBounds.Height + 2 * vPadding;
         float cornerRadius = pillHeight / 2f;  // fully rounded ends
 
-        float pillX = (canvasWidth - pillWidth) / 2f;
-        float pillY = canvasHeight - bottomMargin - pillHeight;
+        float pillX = safeRect.Left + ((safeRect.Width - pillWidth) * 0.5f);
+        float pillY = safeRect.Bottom - bottomMargin - pillHeight;
 
         var pillRect = new SKRoundRect(
             new SKRect(pillX, pillY, pillX + pillWidth, pillY + pillHeight),

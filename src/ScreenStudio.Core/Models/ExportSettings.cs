@@ -75,15 +75,91 @@ public sealed class ExportSettings
     public AudioPolishMode AudioPolishMode { get; set; } = AudioPolishMode.Balanced;
 
     // ── Output ──
+    public OutputLayoutPreset OutputLayoutPreset { get; set; } = OutputLayoutPreset.SourceDefault;
+    public PlatformExportPreset PlatformExportPreset { get; set; } = PlatformExportPreset.Custom;
     public int OutputWidth { get; set; } = 0;                         // 0 = auto-derive from source + padding
     public int OutputHeight { get; set; } = 0;
     public int OutputFps { get; set; } = 0;                           // 0 = same as source
     public int OutputBitrateMbps { get; set; } = 20;
     public ExportFormat OutputFormat { get; set; } = ExportFormat.Mp4;
     public GifExportSettings Gif { get; set; }
+
+    public ExportSettings Clone() => new()
+    {
+        BackgroundColor = BackgroundColor,
+        BackgroundGradientEndColor = BackgroundGradientEndColor,
+        UseGradientBackground = UseGradientBackground,
+        Padding = Padding,
+        CornerRadius = CornerRadius,
+        ShadowBlurRadius = ShadowBlurRadius,
+        ShadowOffsetX = ShadowOffsetX,
+        ShadowOffsetY = ShadowOffsetY,
+        ShadowOpacity = ShadowOpacity,
+        CursorSmoothingTension = CursorSmoothingTension,
+        CursorScale = CursorScale,
+        CursorIdleHideEnabled = CursorIdleHideEnabled,
+        CursorIdleDelayMs = CursorIdleDelayMs,
+        CursorIdleFadeOutMs = CursorIdleFadeOutMs,
+        CursorIdleFadeInMs = CursorIdleFadeInMs,
+        ZoomEnabled = ZoomEnabled,
+        ZoomLevel = ZoomLevel,
+        ZoomHoldDurationMs = ZoomHoldDurationMs,
+        ZoomTransitionDurationMs = ZoomTransitionDurationMs,
+        MotionBlurEnabled = MotionBlurEnabled,
+        MotionBlurIntensity = MotionBlurIntensity,
+        MotionBlurThreshold = MotionBlurThreshold,
+        MotionBlurMaxSigma = MotionBlurMaxSigma,
+        KeyboardHudEnabled = KeyboardHudEnabled,
+        KeyboardHudDurationMs = KeyboardHudDurationMs,
+        KeyboardHudBackgroundColor = KeyboardHudBackgroundColor,
+        KeyboardHudTextColor = KeyboardHudTextColor,
+        KeyboardHudFontSize = KeyboardHudFontSize,
+        WebcamPipEnabled = WebcamPipEnabled,
+        WebcamShape = WebcamShape,
+        WebcamPosition = WebcamPosition,
+        WebcamSizePercent = WebcamSizePercent,
+        WebcamBorderColor = WebcamBorderColor,
+        WebcamBorderWidth = WebcamBorderWidth,
+        WebcamReactivePipEnabled = WebcamReactivePipEnabled,
+        WebcamReactiveInfluenceMarginPx = WebcamReactiveInfluenceMarginPx,
+        WebcamReactiveMaxOffsetPx = WebcamReactiveMaxOffsetPx,
+        WebcamReactiveMinScale = WebcamReactiveMinScale,
+        ClickIndicatorEnabled = ClickIndicatorEnabled,
+        ClickIndicatorColor = ClickIndicatorColor,
+        ClickIndicatorDurationMs = ClickIndicatorDurationMs,
+        ClickIndicatorMaxRadius = ClickIndicatorMaxRadius,
+        SystemAudioEnabled = SystemAudioEnabled,
+        MicrophoneAudioEnabled = MicrophoneAudioEnabled,
+        SystemAudioGain = SystemAudioGain,
+        MicrophoneAudioGain = MicrophoneAudioGain,
+        AudioPolishMode = AudioPolishMode,
+        OutputLayoutPreset = OutputLayoutPreset,
+        PlatformExportPreset = PlatformExportPreset,
+        OutputWidth = OutputWidth,
+        OutputHeight = OutputHeight,
+        OutputFps = OutputFps,
+        OutputBitrateMbps = OutputBitrateMbps,
+        OutputFormat = OutputFormat,
+        Gif = Gif?.Clone() ?? new GifExportSettings(),
+    };
 }
 
 public enum ExportFormat { Mp4, Gif }
+
+public enum OutputLayoutPreset
+{
+    SourceDefault,
+    Vertical9x16,
+}
+
+public enum PlatformExportPreset
+{
+    Custom,
+    YouTube,
+    X,
+    Shorts,
+    Reels,
+}
 
 public enum AudioPolishMode
 {

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using SkiaSharp;
+using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
 
@@ -20,6 +21,8 @@ public sealed class FrameCompositor : IDisposable
     private readonly int _sourceHeight;
     private readonly int _canvasWidth;
     private readonly int _canvasHeight;
+    private readonly OutputLayoutPlan _layoutPlan;
+    private readonly SKRect _screenRect;
 
     // Pre-allocated rendering resources
     private readonly SKBitmap _canvasBitmap;   // output canvas, reused every frame
@@ -49,15 +52,19 @@ public sealed class FrameCompositor : IDisposable
     /// <summary>Height of the composited output canvas in pixels.</summary>
     public int CanvasHeight => _canvasHeight;
 
-    public FrameCompositor(int sourceWidth, int sourceHeight, ExportSettings settings)
+    public FrameCompositor(
+        int sourceWidth,
+        int sourceHeight,
+        ExportSettings settings,
+        OutputLayoutPlan? layoutPlan = null)
     {
         _settings = settings;
         _sourceWidth = sourceWidth;
         _sourceHeight = sourceHeight;
-
-        int padding = settings.Padding;
-        _canvasWidth = RoundUpToEven(sourceWidth + 2 * padding);
-        _canvasHeight = RoundUpToEven(sourceHeight + 2 * padding);
+        _layoutPlan = layoutPlan ?? OutputLayoutResolver.Resolve(sourceWidth, sourceHeight, settings);
+        _canvasWidth = _layoutPlan.CanvasWidth;
+        _canvasHeight = _layoutPlan.CanvasHeight;
+        _screenRect = ToSkRect(_layoutPlan.ScreenRect);
 
         // Pre-allocate bitmaps
         _canvasBitmap = new SKBitmap(_canvasWidth, _canvasHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
@@ -164,12 +171,7 @@ public sealed class FrameCompositor : IDisposable
             }
         }
 
-        int padding = _settings.Padding;
-        float screenLeft = padding;
-        float screenTop = padding;
-        var screenRect = new SKRect(screenLeft, screenTop,
-            screenLeft + _sourceWidth, screenTop + _sourceHeight);
-        var roundRect = new SKRoundRect(screenRect, _settings.CornerRadius, _settings.CornerRadius);
+        var roundRect = new SKRoundRect(_screenRect, _settings.CornerRadius, _settings.CornerRadius);
 
         // ──────────────────────────────────────────────────────
         // Layer 1: Clear canvas with background color or gradient
@@ -197,8 +199,8 @@ public sealed class FrameCompositor : IDisposable
         bool hasZoom = zoom.Scale > 1.001f;
         if (hasZoom)
         {
-            float canvasFocusX = screenLeft + zoom.FocusX;
-            float canvasFocusY = screenTop + zoom.FocusY;
+            float canvasFocusX = MapSourceToCanvasX(zoom.FocusX);
+            float canvasFocusY = MapSourceToCanvasY(zoom.FocusY);
 
             var zoomMatrix = SKMatrix.Identity;
             zoomMatrix = zoomMatrix.PostConcat(
@@ -245,22 +247,22 @@ public sealed class FrameCompositor : IDisposable
 
         _canvas.Save();
         _canvas.ClipRoundRect(roundRect, antialias: true);
-        _canvas.DrawBitmap(_sourceBitmap, screenRect, drawPaint);
+        _canvas.DrawBitmap(_sourceBitmap, _screenRect, drawPaint);
         _canvas.Restore();
 
         // Layer 5: Cursor overlay at smoothed position (in source coords → offset by padding)
-        float sourceCursorCanvasX = screenLeft + cursor.SourceX;
-        float sourceCursorCanvasY = screenTop + cursor.SourceY;
+        float sourceCursorCanvasX = MapSourceToCanvasX(cursor.SourceX);
+        float sourceCursorCanvasY = MapSourceToCanvasY(cursor.SourceY);
         _cursorRenderer.Draw(
             _canvas,
             sourceCursorCanvasX,
             sourceCursorCanvasY,
             cursor.CursorType,
-            _settings.CursorScale,
+            _settings.CursorScale * _layoutPlan.ScreenScale,
             cursor.Opacity);
 
         SKPoint? visibleCursorPoint = cursor.IsVisible
-            ? GetVisibleCursorCanvasPoint(cursor.SourceX, cursor.SourceY, zoom, screenLeft, screenTop)
+            ? GetVisibleCursorCanvasPoint(cursor.SourceX, cursor.SourceY, zoom)
             : null;
 
         // Layer 6: Click indicator rings
@@ -269,10 +271,10 @@ public sealed class FrameCompositor : IDisposable
             for (int i = 0; i < activeClicks.Length; i++)
             {
                 var click = activeClicks[i];
-                float cX = screenLeft + click.X;
-                float cY = screenTop + click.Y;
+                float cX = MapSourceToCanvasX(click.X);
+                float cY = MapSourceToCanvasY(click.Y);
                 _clickRenderer.Draw(_canvas, cX, cY, click.Progress,
-                    _settings.ClickIndicatorColor, _settings.ClickIndicatorMaxRadius);
+                    _settings.ClickIndicatorColor, _settings.ClickIndicatorMaxRadius * _layoutPlan.ScreenScale);
             }
         }
 
@@ -282,7 +284,7 @@ public sealed class FrameCompositor : IDisposable
         // Layer 5.5: Webcam PiP (in canvas-space, not affected by zoom)
         if (_webcamRenderer != null && !webcamPixels.IsEmpty)
         {
-            var baseWebcamRect = _webcamRenderer.GetBaseDestinationRect(_canvasWidth, _canvasHeight, _settings.Padding);
+            var baseWebcamRect = _webcamRenderer.GetBaseDestinationRect(_layoutPlan.WebcamSafeRect);
             var webcamLayout = _webcamLayoutResolver.Resolve(baseWebcamRect, visibleCursorPoint, cursor.Opacity);
             _webcamRenderer.Render(_canvas, webcamPixels, webcamLayout);
         }
@@ -290,8 +292,8 @@ public sealed class FrameCompositor : IDisposable
         // Layer 7: Keyboard shortcut HUD (topmost, outside zoom transform)
         if (_hudRenderer != null && keyboardHud != null)
         {
-            float bottomMargin = _settings.Padding / 2f;
-            _hudRenderer.Draw(_canvas, keyboardHud, _canvasWidth, _canvasHeight, bottomMargin);
+            float bottomMargin = Math.Max(12f, _settings.Padding * 0.5f);
+            _hudRenderer.Draw(_canvas, keyboardHud, _layoutPlan.KeyboardHudSafeRect, bottomMargin);
         }
 
         // Update previous zoom for next frame's delta computation
@@ -303,25 +305,31 @@ public sealed class FrameCompositor : IDisposable
         Marshal.Copy(_canvasBitmap.GetPixels(), outputBuffer, 0, outputSize);
     }
 
-    private static int RoundUpToEven(int value) =>
-        value % 2 == 0 ? value : value + 1;
-
     private SKPoint GetVisibleCursorCanvasPoint(
         float sourceX,
         float sourceY,
-        ZoomState zoom,
-        float screenLeft,
-        float screenTop)
+        ZoomState zoom)
     {
         if (zoom.Scale <= 1.001f)
-            return new SKPoint(screenLeft + sourceX, screenTop + sourceY);
+            return new SKPoint(MapSourceToCanvasX(sourceX), MapSourceToCanvasY(sourceY));
 
-        float canvasFocusX = screenLeft + zoom.FocusX;
-        float canvasFocusY = screenTop + zoom.FocusY;
-        float finalX = ((screenLeft + sourceX - canvasFocusX) * zoom.Scale) + (_canvasWidth / 2f);
-        float finalY = ((screenTop + sourceY - canvasFocusY) * zoom.Scale) + (_canvasHeight / 2f);
+        float canvasFocusX = MapSourceToCanvasX(zoom.FocusX);
+        float canvasFocusY = MapSourceToCanvasY(zoom.FocusY);
+        float mappedSourceX = MapSourceToCanvasX(sourceX);
+        float mappedSourceY = MapSourceToCanvasY(sourceY);
+        float finalX = ((mappedSourceX - canvasFocusX) * zoom.Scale) + (_canvasWidth / 2f);
+        float finalY = ((mappedSourceY - canvasFocusY) * zoom.Scale) + (_canvasHeight / 2f);
         return new SKPoint(finalX, finalY);
     }
+
+    private float MapSourceToCanvasX(float sourceX) =>
+        _screenRect.Left + ((sourceX / _sourceWidth) * _screenRect.Width);
+
+    private float MapSourceToCanvasY(float sourceY) =>
+        _screenRect.Top + ((sourceY / _sourceHeight) * _screenRect.Height);
+
+    private static SKRect ToSkRect(OutputRectF rect) =>
+        new(rect.Left, rect.Top, rect.Right, rect.Bottom);
 
     public void Dispose()
     {

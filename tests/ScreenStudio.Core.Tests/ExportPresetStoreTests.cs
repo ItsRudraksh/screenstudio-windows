@@ -1,0 +1,254 @@
+using ScreenStudio.Core.Export;
+using ScreenStudio.Core.Models;
+using ScreenStudio.Core.Presets;
+
+namespace ScreenStudio.Core.Tests;
+
+public sealed class ExportPresetStoreTests
+{
+    [Fact]
+    public void Create_WritesPresetFile_AndListReturnsSortedSummary()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        var created = store.Create("Demo Preset", CreateSettings());
+        var list = store.List();
+
+        Assert.Single(list.Presets);
+        Assert.Empty(list.Warnings);
+        Assert.Equal(created.PresetId, list.Presets[0].PresetId);
+        Assert.Equal("Demo Preset", list.Presets[0].Name);
+        Assert.True(File.Exists(Path.Combine(temp.Path, $"{created.PresetId}.json")));
+    }
+
+    [Fact]
+    public void Load_RoundTripsRelevantExportSettings_IncludingGif()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        var settings = CreateSettings();
+        settings.OutputFormat = ExportFormat.Gif;
+        settings.Gif = new GifExportSettings
+        {
+            Fps = 15,
+            MaxWidth = 720,
+            DitherMode = GifDitherMode.Sierra2_4A,
+            LoopForever = false,
+        };
+
+        var created = store.Create("Gif Preset", settings);
+        var loaded = store.Load(created.PresetId);
+
+        Assert.Equal(ExportFormat.Gif, loaded.Settings.OutputFormat);
+        Assert.Equal(15, loaded.Settings.Gif.Fps);
+        Assert.Equal(720, loaded.Settings.Gif.MaxWidth);
+        Assert.Equal(GifDitherMode.Sierra2_4A, loaded.Settings.Gif.DitherMode);
+        Assert.False(loaded.Settings.Gif.LoopForever);
+        Assert.Equal(settings.Padding, loaded.Settings.Padding);
+        Assert.Equal(settings.ZoomLevel, loaded.Settings.ZoomLevel);
+        Assert.Equal(settings.SystemAudioGain, loaded.Settings.SystemAudioGain);
+        Assert.Equal(settings.OutputBitrateMbps, loaded.Settings.OutputBitrateMbps);
+    }
+
+    [Fact]
+    public void Create_FromPlatformDerivedState_ClearsPlatformPreset_AndPreservesConcreteOutputFields()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        var settings = CreateSettings();
+        settings.PlatformExportPreset = PlatformExportPreset.Shorts;
+        settings.OutputLayoutPreset = OutputLayoutPreset.Vertical9x16;
+        settings.OutputWidth = 1080;
+        settings.OutputHeight = 1920;
+        settings.OutputFps = 30;
+        settings.OutputBitrateMbps = 14;
+        settings.OutputFormat = ExportFormat.Mp4;
+
+        var created = store.Create("Shorts Snapshot", settings);
+        var loaded = store.Load(created.PresetId);
+
+        Assert.Equal(PlatformExportPreset.Custom, loaded.Settings.PlatformExportPreset);
+        Assert.Equal(OutputLayoutPreset.Vertical9x16, loaded.Settings.OutputLayoutPreset);
+        Assert.Equal(1080, loaded.Settings.OutputWidth);
+        Assert.Equal(1920, loaded.Settings.OutputHeight);
+        Assert.Equal(30, loaded.Settings.OutputFps);
+        Assert.Equal(14, loaded.Settings.OutputBitrateMbps);
+        Assert.Equal(ExportFormat.Mp4, loaded.Settings.OutputFormat);
+    }
+
+    [Fact]
+    public void Create_RejectsDuplicateNames_CaseInsensitively()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        store.Create("Demo Preset", CreateSettings());
+
+        var ex = Assert.Throws<InvalidOperationException>(() => store.Create("demo preset", CreateSettings()));
+        Assert.Contains("already exists", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Update_OverwritesSettings_AndDeleteRemovesPreset()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        var created = store.Create("Reusable", CreateSettings());
+        var updatedSettings = CreateSettings();
+        updatedSettings.Padding = 24;
+        updatedSettings.OutputBitrateMbps = 42;
+
+        var updated = store.Update(created.PresetId, updatedSettings);
+        var loaded = store.Load(created.PresetId);
+
+        Assert.Equal(24, loaded.Settings.Padding);
+        Assert.Equal(42, loaded.Settings.OutputBitrateMbps);
+        Assert.True(updated.UpdatedUtc >= created.UpdatedUtc);
+
+        store.Delete(created.PresetId);
+
+        Assert.Empty(store.List().Presets);
+    }
+
+    [Fact]
+    public void List_SkipsCorruptPresetFiles_WithoutThrowing()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        store.Create("Valid", CreateSettings());
+        File.WriteAllText(Path.Combine(temp.Path, "broken.json"), "{ this is not json");
+
+        var result = store.List();
+
+        Assert.Single(result.Presets);
+        Assert.Single(result.Warnings);
+    }
+
+    [Fact]
+    public void ExportToFile_WritesPortablePresetJson()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        using var exportTemp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        var created = store.Create("Portable", CreateSettings());
+        string exportPath = Path.Combine(exportTemp.Path, "portable-preset.json");
+
+        var exported = store.ExportToFile(created.PresetId, exportPath);
+        var importedStore = new ExportPresetStore(exportTemp.Path);
+        var portableDocument = importedStore.ImportFromFile(exportPath);
+
+        Assert.True(File.Exists(exportPath));
+        Assert.Equal(exported.Name, created.Name);
+        Assert.Equal(PlatformExportPreset.Custom, portableDocument.Settings.PlatformExportPreset);
+        Assert.Equal(created.Settings.OutputBitrateMbps, portableDocument.Settings.OutputBitrateMbps);
+    }
+
+    [Fact]
+    public void ImportFromFile_CreatesNewLocalPreset_AndResolvesDuplicateNames()
+    {
+        using var sourceTemp = new TemporaryPresetDirectory();
+        using var targetTemp = new TemporaryPresetDirectory();
+        var sourceStore = new ExportPresetStore(sourceTemp.Path);
+        var targetStore = new ExportPresetStore(targetTemp.Path);
+
+        var exported = sourceStore.Create("Shared Preset", CreateSettings());
+        string exportPath = Path.Combine(sourceTemp.Path, "shared.json");
+        sourceStore.ExportToFile(exported.PresetId, exportPath);
+
+        targetStore.Create("Shared Preset", CreateSettings());
+        var imported = targetStore.ImportFromFile(exportPath);
+
+        Assert.NotEqual(exported.PresetId, imported.PresetId);
+        Assert.Equal("Shared Preset (Imported)", imported.Name);
+        Assert.Equal(PlatformExportPreset.Custom, imported.Settings.PlatformExportPreset);
+    }
+
+    [Fact]
+    public void SavedAndReappliedPreset_ResolvesSameRenderPlan_AsOriginalSettingsSnapshot()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        var settings = CreateSettings();
+        settings.PlatformExportPreset = PlatformExportPreset.Shorts;
+        settings.OutputLayoutPreset = OutputLayoutPreset.Vertical9x16;
+        settings.OutputWidth = 1080;
+        settings.OutputHeight = 1920;
+        settings.OutputFps = 30;
+        settings.OutputBitrateMbps = 14;
+
+        var originalPlan = ExportRenderPlanResolver.Resolve(settings, sourceFps: 60, sourceWidth: 1920, sourceHeight: 1080);
+        var created = store.Create("Plan Parity", settings);
+        var reappliedPlan = ExportRenderPlanResolver.Resolve(
+            store.Load(created.PresetId).Settings,
+            sourceFps: 60,
+            sourceWidth: 1920,
+            sourceHeight: 1080);
+
+        Assert.Equal(originalPlan, reappliedPlan);
+    }
+
+    private static ExportSettings CreateSettings() => new()
+    {
+        Padding = 96,
+        CornerRadius = 18f,
+        ZoomEnabled = true,
+        ZoomLevel = 1.8f,
+        ClickIndicatorEnabled = true,
+        CursorIdleHideEnabled = true,
+        MotionBlurEnabled = true,
+        MotionBlurIntensity = 0.65f,
+        KeyboardHudEnabled = true,
+        KeyboardHudDurationMs = 1750,
+        WebcamPipEnabled = true,
+        WebcamReactivePipEnabled = true,
+        WebcamShape = WebcamShape.RoundedRect,
+        WebcamPosition = WebcamPosition.TopRight,
+        WebcamSizePercent = 0.24f,
+        SystemAudioEnabled = true,
+        MicrophoneAudioEnabled = true,
+        SystemAudioGain = 0.8f,
+        MicrophoneAudioGain = 1.1f,
+        AudioPolishMode = AudioPolishMode.BalancedAndNormalized,
+        OutputLayoutPreset = OutputLayoutPreset.SourceDefault,
+        PlatformExportPreset = PlatformExportPreset.Custom,
+        OutputWidth = 1920,
+        OutputHeight = 1080,
+        OutputFps = 60,
+        OutputBitrateMbps = 20,
+        OutputFormat = ExportFormat.Mp4,
+        Gif = new GifExportSettings
+        {
+            Fps = 12,
+            MaxWidth = 640,
+            DitherMode = GifDitherMode.Bayer,
+            LoopForever = true,
+        },
+    };
+
+    private sealed class TemporaryPresetDirectory : IDisposable
+    {
+        public TemporaryPresetDirectory()
+        {
+            Path = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "ScreenStudio.Core.Tests",
+                Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+        }
+
+        public string Path { get; }
+
+        public void Dispose()
+        {
+            if (Directory.Exists(Path))
+                Directory.Delete(Path, recursive: true);
+        }
+    }
+}

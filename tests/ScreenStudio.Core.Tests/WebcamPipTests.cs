@@ -35,69 +35,67 @@ public class WebcamPipTests
     [Fact]
     public void WebcamRenderer_BottomLeft_CorrectPosition()
     {
-        // Canvas 960×540 (source 800×380 + 2×80 padding), pipDiam = 0.20×960 = 192px
-        int canvasW = 960, canvasH = 540, padding = 80, margin = 16;
-        int pipDiam = (int)(0.20f * canvasW);   // 192
+        var settings = MakeSettings(WebcamPosition.BottomLeft);
+        using var renderer = new WebcamRenderer(640, 480, settings);
+        var safeRect = new OutputRectF(80, 80, 880, 460);
 
-        int expectedX = padding + margin;        // 96
-        int expectedY = canvasH - padding - pipDiam - margin;  // 540-80-192-16 = 252
+        var rect = renderer.GetBaseDestinationRect(safeRect);
 
-        Assert.Equal(96, expectedX);
-        Assert.Equal(252, expectedY);
+        Assert.Equal(96f, rect.Left);
+        Assert.Equal(284f, rect.Top);
     }
 
     // ── Test 2: BottomRight PiP position ──
     [Fact]
     public void WebcamRenderer_BottomRight_CorrectPosition()
     {
-        int canvasW = 960, canvasH = 540, padding = 80, margin = 16;
-        int pipDiam = (int)(0.20f * canvasW);  // 192
+        var settings = MakeSettings(WebcamPosition.BottomRight);
+        using var renderer = new WebcamRenderer(640, 480, settings);
+        var safeRect = new OutputRectF(80, 80, 880, 460);
 
-        int expectedX = canvasW - padding - pipDiam - margin;  // 960-80-192-16 = 672
-        int expectedY = canvasH - padding - pipDiam - margin;  // 252
+        var rect = renderer.GetBaseDestinationRect(safeRect);
 
-        Assert.Equal(672, expectedX);
-        Assert.Equal(252, expectedY);
+        Assert.Equal(704f, rect.Left);
+        Assert.Equal(284f, rect.Top);
     }
 
     // ── Test 3: TopLeft PiP position ──
     [Fact]
     public void WebcamRenderer_TopLeft_CorrectPosition()
     {
-        int canvasW = 960, padding = 80, margin = 16;
-        int _ = (int)(0.20f * canvasW);  // pipDiam — unused in assertion
+        var settings = MakeSettings(WebcamPosition.TopLeft);
+        using var renderer = new WebcamRenderer(640, 480, settings);
+        var safeRect = new OutputRectF(80, 80, 880, 460);
 
-        int expectedX = padding + margin;  // 96
-        int expectedY = padding + margin;  // 96
+        var rect = renderer.GetBaseDestinationRect(safeRect);
 
-        Assert.Equal(96, expectedX);
-        Assert.Equal(96, expectedY);
+        Assert.Equal(96f, rect.Left);
+        Assert.Equal(96f, rect.Top);
     }
 
     // ── Test 4: TopRight PiP position ──
     [Fact]
     public void WebcamRenderer_TopRight_CorrectPosition()
     {
-        int canvasW = 960, canvasH = 540, padding = 80, margin = 16;
-        int pipDiam = (int)(0.20f * canvasW);
+        var settings = MakeSettings(WebcamPosition.TopRight);
+        using var renderer = new WebcamRenderer(640, 480, settings);
+        var safeRect = new OutputRectF(80, 80, 880, 460);
 
-        int expectedX = canvasW - padding - pipDiam - margin;  // 672
-        int expectedY = padding + margin;                       // 96
+        var rect = renderer.GetBaseDestinationRect(safeRect);
 
-        Assert.Equal(672, expectedX);
-        Assert.Equal(96, expectedY);
+        Assert.Equal(704f, rect.Left);
+        Assert.Equal(96f, rect.Top);
     }
 
     // ── Test 5: PiP diameter scales with canvas width ──
     [Fact]
     public void WebcamRenderer_SizePercent_ScalesWithCanvasWidth()
     {
-        // At 10%: pipDiam = 96
-        Assert.Equal(96,  (int)(0.10f * 960));
-        // At 20%: pipDiam = 192
-        Assert.Equal(192, (int)(0.20f * 960));
-        // At 40%: pipDiam = 384
-        Assert.Equal(384, (int)(0.40f * 960));
+        var safeRect = new OutputRectF(80, 80, 880, 460);
+
+        Assert.Equal(80, (int)(0.10f * safeRect.Width));
+        Assert.Equal(160, (int)(0.20f * safeRect.Width));
+        Assert.Equal(320, (int)(0.40f * safeRect.Width));
     }
 
     // ── Test 6: WebcamRenderer creates without crashing ──
@@ -122,10 +120,63 @@ public class WebcamPipTests
         canvas.Clear(SkiaSharp.SKColors.Black);
 
         byte[] webcamPixels = new byte[640 * 480 * 4]; // all-black frame
-        var baseRect = renderer.GetBaseDestinationRect(400, 300, padding: 20);
+        var safeRect = new OutputRectF(20, 20, 380, 280);
+        var baseRect = renderer.GetBaseDestinationRect(safeRect);
         renderer.Render(canvas, webcamPixels.AsSpan(), new WebcamReactiveLayoutState(baseRect, 1f, 0f));
         // No assertion needed — verifies no exception thrown
         Assert.True(true);
+    }
+
+    [Fact]
+    public void WebcamRenderer_VerticalLayout_BaseRect_StaysInsideSafeArea()
+    {
+        var settings = MakeSettings(WebcamPosition.BottomRight);
+        var layoutPlan = OutputLayoutResolver.Resolve(1920, 1080, new ExportSettings
+        {
+            Padding = settings.Padding,
+            OutputLayoutPreset = OutputLayoutPreset.Vertical9x16,
+            OutputWidth = 1080,
+            OutputHeight = 1920,
+            WebcamPipEnabled = true,
+            WebcamPosition = WebcamPosition.BottomRight,
+            WebcamSizePercent = settings.WebcamSizePercent,
+        });
+
+        using var renderer = new WebcamRenderer(640, 480, settings);
+        var rect = renderer.GetBaseDestinationRect(layoutPlan.WebcamSafeRect);
+
+        Assert.True(rect.Left >= layoutPlan.WebcamSafeRect.Left);
+        Assert.True(rect.Top >= layoutPlan.WebcamSafeRect.Top);
+        Assert.True(rect.Right <= layoutPlan.WebcamSafeRect.Right);
+        Assert.True(rect.Bottom <= layoutPlan.WebcamSafeRect.Bottom);
+    }
+
+    [Fact]
+    public void ReactiveWebcamLayout_VerticalLayout_RetreatStaysInsideSafeArea()
+    {
+        var settings = MakeSettings(WebcamPosition.BottomRight);
+        var layoutPlan = OutputLayoutResolver.Resolve(1920, 1080, new ExportSettings
+        {
+            Padding = settings.Padding,
+            OutputLayoutPreset = OutputLayoutPreset.Vertical9x16,
+            OutputWidth = 1080,
+            OutputHeight = 1920,
+            WebcamPipEnabled = true,
+            WebcamReactivePipEnabled = true,
+            WebcamPosition = WebcamPosition.BottomRight,
+            WebcamSizePercent = settings.WebcamSizePercent,
+        });
+
+        using var renderer = new WebcamRenderer(640, 480, settings);
+        var baseRect = renderer.GetBaseDestinationRect(layoutPlan.WebcamSafeRect);
+        var reactive = new WebcamReactiveLayoutResolver(settings);
+
+        var layout = reactive.Resolve(baseRect, new SkiaSharp.SKPoint(baseRect.MidX, baseRect.MidY), 1f);
+
+        Assert.True(layout.DestinationRect.Left >= layoutPlan.WebcamSafeRect.Left);
+        Assert.True(layout.DestinationRect.Top >= layoutPlan.WebcamSafeRect.Top);
+        Assert.True(layout.DestinationRect.Right <= layoutPlan.WebcamSafeRect.Right);
+        Assert.True(layout.DestinationRect.Bottom <= layoutPlan.WebcamSafeRect.Bottom);
     }
 
     // ── Test 8: FrameCompositor with webcam pixels doesn't crash ──

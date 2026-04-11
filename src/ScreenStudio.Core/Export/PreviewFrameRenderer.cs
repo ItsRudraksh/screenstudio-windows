@@ -20,7 +20,8 @@ public static class PreviewFrameRenderer
         double clampedEditedMs = Math.Min(Math.Max(0, editedMs), compiledTimeline.EditedDurationMs);
         double sourceSessionMs = mapper.MapEditedToSource(clampedEditedMs);
 
-        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings);
+        var renderPlan = ExportRenderPlanResolver.Resolve(settings, meta.TargetFps, meta.Width, meta.Height);
+        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
 
         byte[] outputBuffer = new byte[compositor.CanvasWidth * compositor.CanvasHeight * 4];
         double screenDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
