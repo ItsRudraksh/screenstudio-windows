@@ -14,11 +14,52 @@ public sealed class FFmpegEncoder : IVideoEncoder
     private Stream? _stdin;
     private int _width;
     private int _height;
+    private bool _throwOnNonZeroExit;
 
     public void Initialize(string outputPath, int width, int height, int fps, int bitrateBps)
     {
+        InitializeInternal(
+            outputPath,
+            width,
+            height,
+            fps,
+            bitrateBps,
+            encoderSettings: null,
+            throwOnNonZeroExit: false);
+    }
+
+    public void Initialize(
+        string outputPath,
+        int width,
+        int height,
+        int fps,
+        int bitrateBps,
+        FFmpegVideoEncoderSettings encoderSettings)
+    {
+        ArgumentNullException.ThrowIfNull(encoderSettings);
+
+        InitializeInternal(
+            outputPath,
+            width,
+            height,
+            fps,
+            bitrateBps,
+            encoderSettings,
+            throwOnNonZeroExit: true);
+    }
+
+    private void InitializeInternal(
+        string outputPath,
+        int width,
+        int height,
+        int fps,
+        int bitrateBps,
+        FFmpegVideoEncoderSettings? encoderSettings,
+        bool throwOnNonZeroExit)
+    {
         _width = width;
         _height = height;
+        _throwOnNonZeroExit = throwOnNonZeroExit;
 
         // Locate bundled ffmpeg (placed by the App project's build output)
         string ffmpegPath = Path.Combine(
@@ -30,21 +71,7 @@ public sealed class FFmpegEncoder : IVideoEncoder
                 "Ensure ffmpeg.exe is placed in Assets/ffmpeg/ and is set to 'Copy to Output Directory'.",
                 ffmpegPath);
 
-        // Build argument list
-        string args = string.Join(" ",
-            "-y",                                   // overwrite output without prompt
-            "-f rawvideo",                          // input is raw pixel data
-            "-pixel_format bgra",                   // BGRA matches WGC output format
-            $"-video_size {width}x{height}",        // exact capture dimensions
-            $"-framerate {fps}",                    // target frame rate declaration
-            "-i pipe:0",                            // read from stdin (pipe:0)
-            "-vf format=yuv420p",                   // convert to YUV420 for broad compat
-            "-c:v libx264",                         // software H.264 encoder
-            "-preset veryfast",                     // fast encode, good quality trade-off
-            $"-b:v {bitrateBps}",                   // target bitrate (e.g. 20_000_000 = 20 Mbps)
-            "-movflags +faststart",                 // moov atom at front for web streaming
-            $"\"{outputPath}\""                     // output file path
-        );
+        string args = BuildArguments(outputPath, width, height, fps, bitrateBps, encoderSettings);
 
         var psi = new ProcessStartInfo
         {
@@ -70,6 +97,41 @@ public sealed class FFmpegEncoder : IVideoEncoder
         });
     }
 
+    internal static string BuildArguments(
+        string outputPath,
+        int width,
+        int height,
+        int fps,
+        int bitrateBps,
+        FFmpegVideoEncoderSettings? encoderSettings)
+    {
+        var encoderArguments = BuildVideoFilterAndCodecArguments(encoderSettings);
+        return string.Join(" ",
+            "-y",
+            "-f rawvideo",
+            "-pixel_format bgra",
+            $"-video_size {width}x{height}",
+            $"-framerate {fps}",
+            "-i pipe:0",
+            encoderArguments,
+            $"-b:v {bitrateBps}",
+            "-movflags +faststart",
+            $"\"{outputPath}\"");
+    }
+
+    internal static string BuildVideoFilterAndCodecArguments(FFmpegVideoEncoderSettings? encoderSettings)
+    {
+        string codecName = encoderSettings?.CodecName ?? "libx264";
+
+        return codecName switch
+        {
+            "h264_nvenc" => "-vf format=nv12 -c:v h264_nvenc",
+            "h264_amf" => "-vf format=nv12 -c:v h264_amf",
+            "h264_qsv" => "-vf format=nv12,hwupload=extra_hw_frames=64 -c:v h264_qsv",
+            _ => "-vf format=yuv420p -c:v libx264 -preset veryfast",
+        };
+    }
+
     public void WriteFrame(FrameData frame)
     {
         // frame.Pixels is row-contiguous BGRA — write directly to stdin
@@ -81,6 +143,12 @@ public sealed class FFmpegEncoder : IVideoEncoder
         _stdin?.Flush();
         _stdin?.Close();    // closing stdin signals ffmpeg that input is done
         _ffmpegProcess?.WaitForExit(30_000);    // 30 second timeout
+
+        if (_throwOnNonZeroExit && _ffmpegProcess is not null && _ffmpegProcess.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"ffmpeg exited with code {_ffmpegProcess.ExitCode} during export encoding.");
+        }
     }
 
     public void Dispose()

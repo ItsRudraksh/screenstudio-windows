@@ -931,20 +931,32 @@ public sealed partial class ExportWindow : Window
         {
             var settings = BuildSettings();
             var pipeline = new ExportPipeline();
+            string activeEncoderLabel = "export encoder";
+            string currentStatusMessage = "Exporting...";
+
+            var statusProgress = new Progress<ExportStatusUpdate>(update =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    activeEncoderLabel = update.ActiveEncoderLabel;
+                    currentStatusMessage = update.Message;
+                    ExportStatusText.Text = $"{currentStatusMessage} {ExportProgress.Value * 100:F0}%";
+                });
+            });
 
             var progress = new Progress<double>(p =>
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     ExportProgress.Value = p;
-                    ExportStatusText.Text = $"Exporting... {p * 100:F0}%";
+                    ExportStatusText.Text = $"{currentStatusMessage} {p * 100:F0}%";
                 });
             });
 
             await pipeline.ExportAsync(
-                _sessionDir, file.Path, settings, progress, _cts.Token);
+                _sessionDir, file.Path, settings, progress, statusProgress, _cts.Token);
 
-            ExportStatusText.Text = $"Exported to: {file.Path}";
+            ExportStatusText.Text = $"Exported to: {file.Path} using {activeEncoderLabel}.";
             ExportProgress.Value = 1;
         }
         catch (OperationCanceledException)

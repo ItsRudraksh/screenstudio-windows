@@ -15,8 +15,42 @@ namespace ScreenStudio.Core.Export;
 /// </summary>
 public sealed class ExportPipeline
 {
+    private readonly Func<FFmpegVideoEncoderSettings, IExportVideoEncoder> _encoderFactory;
+
+    public ExportPipeline()
+        : this(CreateExportEncoder)
+    {
+    }
+
+    internal ExportPipeline(Func<FFmpegVideoEncoderSettings, IExportVideoEncoder> encoderFactory)
+    {
+        _encoderFactory = encoderFactory ?? throw new ArgumentNullException(nameof(encoderFactory));
+    }
+
     internal static string ResolveFfmpegPath() => Path.Combine(
         AppContext.BaseDirectory, "Assets", "ffmpeg", "ffmpeg.exe");
+
+    internal static async Task<ExportExecutionPlan> PrepareExecutionPlanAsync(
+        ExportSettings settings,
+        int sourceFps,
+        int sourceWidth,
+        int sourceHeight,
+        HardwareEncoderCapabilityDetector? detector = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        var renderPlan = ExportRenderPlanResolver.Resolve(settings, sourceFps, sourceWidth, sourceHeight);
+        detector ??= new HardwareEncoderCapabilityDetector();
+
+        var capabilitySnapshot = await detector.DetectAsync(ct);
+        var encoderPlan = new ExportEncoderPlan(
+            capabilitySnapshot.SelectedEncoderKind,
+            capabilitySnapshot.HardwareAvailable,
+            capabilitySnapshot);
+
+        return new ExportExecutionPlan(renderPlan, encoderPlan);
+    }
 
     /// <summary>
     /// Runs the full export pipeline:
@@ -33,6 +67,7 @@ public sealed class ExportPipeline
         string outputPath,
         ExportSettings settings,
         IProgress<double>? progress = null,
+        IProgress<ExportStatusUpdate>? statusProgress = null,
         CancellationToken ct = default)
     {
         // 1. Load session
@@ -53,130 +88,58 @@ public sealed class ExportPipeline
             meta.Width,
             meta.Height);
 
-        // 3. Determine output parameters
-        var renderPlan = ExportRenderPlanResolver.Resolve(settings, meta.TargetFps, meta.Width, meta.Height);
+        // 3. Resolve the export render plan and the per-run encoder capability snapshot
+        var executionPlan = await PrepareExecutionPlanAsync(
+            settings,
+            meta.TargetFps,
+            meta.Width,
+            meta.Height,
+            ct: ct);
+        var renderPlan = executionPlan.RenderPlan;
+        var encoderPlan = executionPlan.EncoderPlan;
+
+        Debug.WriteLine(
+            $"[ExportPipeline] Encoder preflight selected {encoderPlan.SelectedEncoderKind} " +
+            $"(hardwareAvailable={encoderPlan.HardwareAvailable}).");
+        foreach (var probe in encoderPlan.CapabilitySnapshot.ProbeResults)
+        {
+            Debug.WriteLine(
+                $"[ExportPipeline] Probe {probe.EncoderName}: listed={probe.Listed} " +
+                $"attempted={probe.ProbeAttempted} succeeded={probe.ProbeSucceeded} " +
+                $"exitCode={probe.ExitCode} reason={probe.FailureReason ?? "<none>"}");
+        }
+
         int fps = renderPlan.RenderFps;
         int expectedFrames = (int)Math.Ceiling(timelineMapper.EditedDurationMs / 1000.0 * fps);
         if (expectedFrames <= 0) expectedFrames = 1;
 
-        // 4. Initialize compositor
-        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
-        int canvasW = renderPlan.OutputWidth;
-        int canvasH = renderPlan.OutputHeight;
-
-        // 5. Allocate reusable buffers (zero per-frame GC allocations)
-        byte[] outputBuffer = new byte[canvasW * canvasH * 4];
-
         // 6. Intermediate composited-video path (no audio)
         string tempVideoPath = Path.Combine(sessionDir, "_composited_temp.mp4");
 
-        // 7. Initialize decoder + encoder
-        using var reader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, fps);
-        var screenCursor = new SequentialFrameCursor(reader, meta.Width * meta.Height * 4);
-        if (!screenCursor.HasFrame)
-            throw new InvalidOperationException("screen.mp4 did not yield any frames.");
-
-        using var encoder = new FFmpegEncoder();
-        encoder.Initialize(tempVideoPath, canvasW, canvasH, fps,
-            settings.OutputBitrateMbps * 1_000_000);
-
-        // Fix A: probe actual video file duration and compute a stretch factor.
-        // If the raw MP4 is shorter than the session (e.g. due to frame drops before
-        // Fix B was deployed), this maps each video frame to its correct position in
-        // the session timeline so JSON telemetry (cursor, clicks, zoom) aligns.
-        double actualVideoDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
-        double stretchFactor = 1.0;
-        if (actualVideoDurationMs > 0 && meta.DurationMs > 0)
-        {
-            stretchFactor = meta.DurationMs / actualVideoDurationMs;
-            if (Math.Abs(stretchFactor - 1.0) > 0.05)
-                Debug.WriteLine(
-                    $"[ExportPipeline] Recording drift detected: " +
-                    $"video={actualVideoDurationMs:F0}ms session={meta.DurationMs:F0}ms " +
-                    $"stretchFactor={stretchFactor:F4}");
-        }
-
-        // Webcam PiP setup
-        bool hasWebcam = settings.WebcamPipEnabled
-            && session.WebcamVideoPath != null
-            && meta.WebcamCaptured;
-
-        FFmpegFrameReader? webcamReader = null;
-        SequentialFrameCursor? webcamCursor = null;
-        double webcamStartOffsetMs = 0;
-
-        if (hasWebcam)
-        {
-            int webcamW   = meta.WebcamWidth   > 0 ? meta.WebcamWidth   : 640;
-            int webcamH   = meta.WebcamHeight  > 0 ? meta.WebcamHeight  : 480;
-            int webcamFps = meta.WebcamFps     > 0 ? meta.WebcamFps     : 30;
-
-            webcamStartOffsetMs = meta.WebcamStartOffsetTicks > 0 && meta.ClockFrequency > 0
-                ? meta.WebcamStartOffsetTicks / (meta.ClockFrequency / 1000.0)
-                : 0.0;
-
-            webcamReader = new FFmpegFrameReader(
-                session.WebcamVideoPath!, webcamW, webcamH, webcamFps);
-            webcamCursor = new SequentialFrameCursor(webcamReader, webcamW * webcamH * 4);
-            if (!webcamCursor.HasFrame)
-            {
-                // webcam.mp4 is empty or unreadable — disable PiP
-                hasWebcam = false;
-                webcamReader.Dispose();
-                webcamReader = null;
-                webcamCursor = null;
-            }
-            else
-            {
-                compositor.SetupWebcamRenderer(webcamW, webcamH);
-            }
-        }
-
-        // 8. Frame-by-frame compositing loop
-        for (int frameIndex = 0; frameIndex < expectedFrames; frameIndex++)
-        {
-            ct.ThrowIfCancellationRequested();
-
-            double editedMs = frameIndex * 1000.0 / fps;
-            double sourceSessionMs = timelineMapper.MapEditedToSource(editedMs);
-            double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
-            screenCursor.AdvanceTo(screenDecodeMs);
-
-            // Advance webcam reader with hold-last-frame logic
-            if (hasWebcam && webcamCursor != null)
-            {
-                webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - webcamStartOffsetMs));
-            }
-
-            // Look up post-processing state at this frame's timestamp
-            var cursorState = cursorPresentation.Resolve(sourceSessionMs);
-            var zoomState = zoomer.GetZoomState(editedMs);
-            var activeClicks = GetActiveClickIndicators(
-                session.ClickEvents, sourceSessionMs, settings);
-            string? keyboardHud = GetActiveKeyboardHud(
-                session.KeyboardEvents, sourceSessionMs, settings);
-
-            // Composite frame
-            compositor.ComposeFrame(
-                screenCursor.CurrentFrame,
-                cursorState,
-                zoomState, activeClicks, keyboardHud,
-                hasWebcam && webcamCursor != null ? webcamCursor.CurrentFrame : ReadOnlySpan<byte>.Empty,
-                outputBuffer);
-
-            // Encode frame (PTS in 100-nanosecond units)
-            long ptsHns = (long)(editedMs * 10_000);
-            encoder.WriteFrame(new FrameData(outputBuffer, ptsHns, canvasW, canvasH));
-
-            // Report progress (compositing phase is 0–85%, mux is 85–100%)
-            progress?.Report(Math.Min(0.85, (double)frameIndex / expectedFrames * 0.85));
-        }
-
-        encoder.FinalizeFile();
-        webcamReader?.Dispose();
+        var encodingOutcome = await ExecuteEncodeWithFallbackAsync(
+            encoderPlan,
+            tempVideoPath,
+            statusProgress,
+            (encoderSettings, attemptOutputPath, attemptCt) => EncodeVideoAttemptAsync(
+                session,
+                settings,
+                renderPlan,
+                timelineMapper,
+                cursorPresentation,
+                zoomer,
+                fps,
+                expectedFrames,
+                attemptOutputPath,
+                encoderSettings,
+                progress,
+                attemptCt),
+            ct);
 
         ct.ThrowIfCancellationRequested();
         progress?.Report(0.88);
+        statusProgress?.Report(new(
+            $"Finalizing export with {encodingOutcome.EncoderSettings.StatusLabel}.",
+            encodingOutcome.EncoderSettings.StatusLabel));
 
         // 9. Mux audio + composited video → final output
         if (renderPlan.IsGif)
@@ -194,6 +157,248 @@ public sealed class ExportPipeline
         try { File.Delete(tempVideoPath); } catch { /* non-fatal */ }
 
         progress?.Report(1.0);
+    }
+
+    internal static FFmpegVideoEncoderSettings CreateEncoderSettings(ExportEncoderPlan encoderPlan)
+    {
+        ArgumentNullException.ThrowIfNull(encoderPlan);
+        return new FFmpegVideoEncoderSettings(
+            encoderPlan.FfmpegCodecName,
+            encoderPlan.StatusLabel,
+            encoderPlan.UsesHardware);
+    }
+
+    internal async Task<ExportEncodingAttemptOutcome> ExecuteEncodeWithFallbackAsync(
+        ExportEncoderPlan encoderPlan,
+        string tempVideoPath,
+        IProgress<ExportStatusUpdate>? statusProgress,
+        Func<FFmpegVideoEncoderSettings, string, CancellationToken, Task> encodeAttempt,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(encoderPlan);
+        ArgumentNullException.ThrowIfNull(tempVideoPath);
+        ArgumentNullException.ThrowIfNull(encodeAttempt);
+
+        var selectedEncoderSettings = CreateEncoderSettings(encoderPlan);
+        TryDeleteFile(tempVideoPath);
+        statusProgress?.Report(new(
+            $"Exporting with {selectedEncoderSettings.StatusLabel}.",
+            selectedEncoderSettings.StatusLabel));
+
+        try
+        {
+            await encodeAttempt(selectedEncoderSettings, tempVideoPath, ct);
+            return new ExportEncodingAttemptOutcome(selectedEncoderSettings, UsedSoftwareFallback: false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (encoderPlan.AllowsSoftwareFallback && selectedEncoderSettings.UsesHardware)
+        {
+            Debug.WriteLine(
+                $"[ExportPipeline] Hardware export failed using {selectedEncoderSettings.CodecName}: {ex}");
+
+            TryDeleteFile(tempVideoPath);
+
+            var softwareEncoderSettings = FFmpegVideoEncoderSettings.SoftwareX264;
+            statusProgress?.Report(new(
+                "Hardware encoder failed, retrying with software H.264 encoder.",
+                softwareEncoderSettings.StatusLabel));
+
+            try
+            {
+                await encodeAttempt(softwareEncoderSettings, tempVideoPath, ct);
+                return new ExportEncodingAttemptOutcome(softwareEncoderSettings, UsedSoftwareFallback: true);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception retryEx)
+            {
+                TryDeleteFile(tempVideoPath);
+                throw new InvalidOperationException(
+                    $"Hardware export with {selectedEncoderSettings.StatusLabel} failed, and the software retry also failed: {retryEx.Message}",
+                    retryEx);
+            }
+        }
+    }
+
+    private Task EncodeVideoAttemptAsync(
+        RecordingSessionData session,
+        ExportSettings settings,
+        ExportRenderPlan renderPlan,
+        TimelineMapper timelineMapper,
+        CursorPresentationResolver cursorPresentation,
+        ZoomKeyframeGenerator zoomer,
+        int fps,
+        int expectedFrames,
+        string outputPath,
+        FFmpegVideoEncoderSettings encoderSettings,
+        IProgress<double>? progress,
+        CancellationToken ct)
+    {
+        var meta = session.Metadata;
+        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
+        int canvasW = renderPlan.OutputWidth;
+        int canvasH = renderPlan.OutputHeight;
+        byte[] outputBuffer = new byte[canvasW * canvasH * 4];
+
+        using var reader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, fps);
+        var screenCursor = new SequentialFrameCursor(reader, meta.Width * meta.Height * 4);
+        if (!screenCursor.HasFrame)
+            throw new InvalidOperationException("screen.mp4 did not yield any frames.");
+
+        using var encoder = _encoderFactory(encoderSettings);
+        encoder.Initialize(outputPath, canvasW, canvasH, fps, settings.OutputBitrateMbps * 1_000_000);
+
+        double actualVideoDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
+        double stretchFactor = 1.0;
+        if (actualVideoDurationMs > 0 && meta.DurationMs > 0)
+        {
+            stretchFactor = meta.DurationMs / actualVideoDurationMs;
+            if (Math.Abs(stretchFactor - 1.0) > 0.05)
+            {
+                Debug.WriteLine(
+                    $"[ExportPipeline] Recording drift detected: " +
+                    $"video={actualVideoDurationMs:F0}ms session={meta.DurationMs:F0}ms " +
+                    $"stretchFactor={stretchFactor:F4}");
+            }
+        }
+
+        bool hasWebcam = settings.WebcamPipEnabled
+            && session.WebcamVideoPath != null
+            && meta.WebcamCaptured;
+
+        FFmpegFrameReader? webcamReader = null;
+        SequentialFrameCursor? webcamCursor = null;
+        double webcamStartOffsetMs = 0;
+
+        if (hasWebcam)
+        {
+            int webcamW = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
+            int webcamH = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
+            int webcamFps = meta.WebcamFps > 0 ? meta.WebcamFps : 30;
+
+            webcamStartOffsetMs = meta.WebcamStartOffsetTicks > 0 && meta.ClockFrequency > 0
+                ? meta.WebcamStartOffsetTicks / (meta.ClockFrequency / 1000.0)
+                : 0.0;
+
+            webcamReader = new FFmpegFrameReader(
+                session.WebcamVideoPath!,
+                webcamW,
+                webcamH,
+                webcamFps);
+            webcamCursor = new SequentialFrameCursor(webcamReader, webcamW * webcamH * 4);
+            if (!webcamCursor.HasFrame)
+            {
+                hasWebcam = false;
+                webcamReader.Dispose();
+                webcamReader = null;
+                webcamCursor = null;
+            }
+            else
+            {
+                compositor.SetupWebcamRenderer(webcamW, webcamH);
+            }
+        }
+
+        try
+        {
+            for (int frameIndex = 0; frameIndex < expectedFrames; frameIndex++)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                double editedMs = frameIndex * 1000.0 / fps;
+                double sourceSessionMs = timelineMapper.MapEditedToSource(editedMs);
+                double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
+                screenCursor.AdvanceTo(screenDecodeMs);
+
+                if (hasWebcam && webcamCursor != null)
+                    webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - webcamStartOffsetMs));
+
+                var cursorState = cursorPresentation.Resolve(sourceSessionMs);
+                var zoomState = zoomer.GetZoomState(editedMs);
+                var activeClicks = GetActiveClickIndicators(
+                    session.ClickEvents,
+                    sourceSessionMs,
+                    settings);
+                string? keyboardHud = GetActiveKeyboardHud(
+                    session.KeyboardEvents,
+                    sourceSessionMs,
+                    settings);
+
+                compositor.ComposeFrame(
+                    screenCursor.CurrentFrame,
+                    cursorState,
+                    zoomState,
+                    activeClicks,
+                    keyboardHud,
+                    hasWebcam && webcamCursor != null ? webcamCursor.CurrentFrame : ReadOnlySpan<byte>.Empty,
+                    outputBuffer);
+
+                long ptsHns = (long)(editedMs * 10_000);
+                encoder.WriteFrame(new FrameData(outputBuffer, ptsHns, canvasW, canvasH));
+
+                progress?.Report(Math.Min(0.85, (double)frameIndex / expectedFrames * 0.85));
+            }
+
+            encoder.FinalizeFile();
+        }
+        finally
+        {
+            webcamReader?.Dispose();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[ExportPipeline] Failed to delete temporary file '{path}': {ex.Message}");
+        }
+    }
+
+    private static IExportVideoEncoder CreateExportEncoder(FFmpegVideoEncoderSettings encoderSettings)
+        => new FFmpegExportVideoEncoder(encoderSettings);
+
+    internal sealed record ExportEncodingAttemptOutcome(
+        FFmpegVideoEncoderSettings EncoderSettings,
+        bool UsedSoftwareFallback);
+
+    internal interface IExportVideoEncoder : IDisposable
+    {
+        void Initialize(string outputPath, int width, int height, int fps, int bitrateBps);
+        void WriteFrame(FrameData frame);
+        void FinalizeFile();
+    }
+
+    private sealed class FFmpegExportVideoEncoder : IExportVideoEncoder
+    {
+        private readonly FFmpegEncoder _encoder = new();
+        private readonly FFmpegVideoEncoderSettings _encoderSettings;
+
+        public FFmpegExportVideoEncoder(FFmpegVideoEncoderSettings encoderSettings)
+        {
+            _encoderSettings = encoderSettings ?? throw new ArgumentNullException(nameof(encoderSettings));
+        }
+
+        public void Initialize(string outputPath, int width, int height, int fps, int bitrateBps)
+            => _encoder.Initialize(outputPath, width, height, fps, bitrateBps, _encoderSettings);
+
+        public void WriteFrame(FrameData frame) => _encoder.WriteFrame(frame);
+
+        public void FinalizeFile() => _encoder.FinalizeFile();
+
+        public void Dispose() => _encoder.Dispose();
     }
 
     private static string? GetActiveKeyboardHud(
