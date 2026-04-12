@@ -32,7 +32,7 @@ src/ScreenStudio.App/Assets/ffmpeg/*.exe
 
 # Planning & output docs (markdown noise, not code)
 plans/**
-outputs/**
+outputs/new_attempt/**
 bugs/**
 AGENTS.md
 CLAUDE.md
