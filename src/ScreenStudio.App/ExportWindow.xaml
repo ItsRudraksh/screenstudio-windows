@@ -52,11 +52,16 @@
                                 ValueChanged="OnPlayheadValueChanged"
                                 PointerCaptureLost="OnPlayheadCommit" />
 
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock x:Name="PlayheadValueText"
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                            <Button x:Name="PlayPauseButton"
+                                    Content="Play"
+                                    MinWidth="72"
+                                    Click="OnPlayPauseClick" />
+                            <TextBlock Grid.Column="1"
+                                       x:Name="PlayheadValueText"
                                        Text="Playhead: 0.00s"
                                        VerticalAlignment="Center" />
-                            <Button Grid.Column="1"
+                            <Button Grid.Column="2"
                                     Content="Preview Here"
                                     Click="OnPreviewHereClick" />
                         </Grid>

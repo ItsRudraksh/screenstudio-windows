@@ -20,16 +20,26 @@ public sealed partial class ExportWindow : Window
 {
     private readonly string _sessionDir;
     private readonly ExportPresetStore _presetStore;
+    private readonly DispatcherTimer _previewPlaybackTimer;
+    private readonly Stopwatch _previewPlaybackClock = new();
+    private readonly object _previewPlaybackSessionGate = new();
     private RecordingSessionData? _sessionData;
     private CancellationTokenSource? _cts;
+    private PreviewPlaybackSession? _previewPlaybackSession;
+    private ExportSettings? _previewPlaybackSettingsSnapshot;
     private ExportSettings _currentSettings = new();
     private IReadOnlyList<ExportPresetSummary> _presetSummaries = Array.Empty<ExportPresetSummary>();
     private bool _isExporting;
+    private bool _isPreviewPlaying;
+    private bool _previewPlaybackRenderInFlight;
     private bool _ready;  // true once InitializeComponent has fully run
     private bool _timelineUiUpdating;
     private bool _isSyncingPresetUi;
     private bool _isSyncingSettingsUi;
     private bool _isReusablePresetDirty;
+    private double? _pendingPlaybackEditedMs;
+    private double _playbackStartEditedMs;
+    private long _previewStateVersion;
     private string? _selectedReusablePresetId;
     private string? _sessionLoadError;
 
@@ -43,6 +53,9 @@ public sealed partial class ExportWindow : Window
 
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1000, 680));
         Title = "ScreenStudio — Export";
+        _previewPlaybackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _previewPlaybackTimer.Tick += OnPreviewPlaybackTick;
+        Closed += OnWindowClosed;
 
         // Load session metadata to detect webcam availability and show PiP section
         try
@@ -85,7 +98,14 @@ public sealed partial class ExportWindow : Window
         CaptureSettingsFromControls(trackPresetDirty: true);
         RefreshDisplayState();
 
-        if (ShouldRefreshPreviewForSettingChange(sender))
+        bool shouldRefreshPreview = ShouldRefreshPreviewForSettingChange(sender);
+        if (_isPreviewPlaying || shouldRefreshPreview)
+        {
+            PausePreviewPlayback();
+            InvalidatePreviewPlaybackSession();
+        }
+
+        if (shouldRefreshPreview)
             _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
     }
 
@@ -99,6 +119,8 @@ public sealed partial class ExportWindow : Window
             _isReusablePresetDirty = true;
 
         RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
         _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
     }
 
@@ -113,6 +135,8 @@ public sealed partial class ExportWindow : Window
         try
         {
             ApplyReusablePresetDocument(_presetStore.Load(summary.PresetId), $"Loaded preset \"{summary.Name}\".");
+            PausePreviewPlayback();
+            InvalidatePreviewPlaybackSession();
             _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
         }
         catch (Exception ex)
@@ -135,6 +159,7 @@ public sealed partial class ExportWindow : Window
         if (!_ready || _timelineUiUpdating || _sessionData is null)
             return;
 
+        PrepareForManualPreview(PlayheadSlider.Value * 1000.0);
         await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
     }
 
@@ -172,6 +197,8 @@ public sealed partial class ExportWindow : Window
 
         CaptureSettingsFromControls(trackPresetDirty: true);
         RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
         await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
     }
 
@@ -197,11 +224,27 @@ public sealed partial class ExportWindow : Window
 
         CaptureSettingsFromControls(trackPresetDirty: true);
         RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
         await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
     }
 
+    private void OnPlayPauseClick(object sender, RoutedEventArgs e)
+    {
+        if (_isPreviewPlaying)
+        {
+            PausePreviewPlayback();
+            return;
+        }
+
+        StartPreviewPlayback();
+    }
+
     private async void OnPreviewHereClick(object sender, RoutedEventArgs e)
-        => await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+    {
+        PrepareForManualPreview(PlayheadSlider.Value * 1000.0);
+        await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+    }
 
     private async void OnTrimStartClick(object sender, RoutedEventArgs e)
         => await ApplyTimelineEditAsync(doc => doc.TrimStart(PlayheadSlider.Value * 1000.0));
@@ -358,38 +401,33 @@ public sealed partial class ExportWindow : Window
 
     private async Task GeneratePreviewAsync(double? editedMs = null)
     {
+        long stateVersion = Interlocked.Read(ref _previewStateVersion);
+
         try
         {
             if (_sessionData is null)
                 return;
 
             var settings = BuildSettings();
-            double targetEditedMs = editedMs ?? PlayheadSlider.Value * 1000.0;
+            double targetEditedMs = ClampEditedMs(
+                editedMs ?? PlayheadSlider.Value * 1000.0,
+                GetEditedDurationMs());
 
             PreviewFrameResult result = await Task.Run(() =>
                 PreviewFrameRenderer.Render(_sessionData, settings, targetEditedMs));
 
-            DispatcherQueue.TryEnqueue(async () =>
-            {
-                var sbmp = new SoftwareBitmap(
-                    BitmapPixelFormat.Bgra8, result.Width, result.Height,
-                    BitmapAlphaMode.Premultiplied);
-                sbmp.CopyFromBuffer(result.Pixels.AsBuffer());
+            if (stateVersion != Interlocked.Read(ref _previewStateVersion))
+                return;
 
-                var source = new SoftwareBitmapSource();
-                await source.SetBitmapAsync(sbmp);
-
-                PreviewImage.Source = source;
-                PreviewImage.Visibility = Visibility.Visible;
-                PreviewPlaceholder.Visibility = Visibility.Collapsed;
-            });
+            await ApplyPreviewFrameAsync(result);
         }
         catch (Exception ex)
         {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                PreviewPlaceholder.Text = $"Preview unavailable: {ex.Message}";
-            });
+            if (stateVersion != Interlocked.Read(ref _previewStateVersion))
+                return;
+
+            PreviewPlaceholder.Text = $"Preview unavailable: {ex.Message}";
+            PreviewPlaceholder.Visibility = Visibility.Visible;
         }
     }
 
@@ -631,9 +669,11 @@ public sealed partial class ExportWindow : Window
 
         try
         {
+            PausePreviewPlayback();
             TimelineEditDocument updated = edit(_sessionData.TimelineEdits);
             updated.Save(_sessionDir);
             _sessionData.TimelineEdits = updated;
+            InvalidatePreviewPlaybackSession();
             RefreshTimelineUi();
             await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
             ExportStatusText.Text = "Edits saved.";
@@ -673,6 +713,29 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private void OnPreviewPlaybackTick(object? sender, object e)
+    {
+        if (!_isPreviewPlaying || _sessionData is null)
+            return;
+
+        double durationMs = GetEditedDurationMs();
+        if (durationMs <= 0)
+        {
+            PausePreviewPlayback();
+            return;
+        }
+
+        double requestedEditedMs = ClampEditedMs(
+            _playbackStartEditedMs + _previewPlaybackClock.Elapsed.TotalMilliseconds,
+            durationMs);
+
+        SetPlayheadSeconds(requestedEditedMs / 1000.0);
+        RequestPlaybackFrame(requestedEditedMs);
+
+        if (requestedEditedMs >= durationMs)
+            PausePreviewPlayback();
+    }
+
     private double GetSelectionStartMs() => SelectionStartBox.Value * 1000.0;
 
     private double GetSelectionEndMs() => SelectionEndBox.Value * 1000.0;
@@ -687,6 +750,201 @@ public sealed partial class ExportWindow : Window
 
     private static double ClampSeconds(double seconds, double durationSeconds)
         => Math.Min(durationSeconds, Math.Max(0, seconds));
+
+    private double GetEditedDurationMs()
+    {
+        if (_sessionData is null)
+            return 0;
+
+        return TimelineValidator.Compile(_sessionData.TimelineEdits).EditedDurationMs;
+    }
+
+    private void StartPreviewPlayback()
+    {
+        if (_sessionData is null)
+            return;
+
+        double durationMs = GetEditedDurationMs();
+        if (durationMs <= 0)
+            return;
+
+        CaptureSettingsFromControls(trackPresetDirty: false);
+
+        double startEditedMs = ClampEditedMs(PlayheadSlider.Value * 1000.0, durationMs);
+        if (startEditedMs >= durationMs)
+        {
+            startEditedMs = 0;
+            SetPlayheadSeconds(0);
+            InvalidatePreviewPlaybackSession();
+        }
+        else if (RequiresPreviewPlaybackReset(startEditedMs))
+        {
+            InvalidatePreviewPlaybackSession();
+        }
+
+        _previewPlaybackSettingsSnapshot = _currentSettings.Clone();
+        _playbackStartEditedMs = startEditedMs;
+        _pendingPlaybackEditedMs = null;
+        _previewPlaybackClock.Restart();
+        _previewPlaybackTimer.Start();
+        _isPreviewPlaying = true;
+        UpdatePlaybackUiState();
+        RequestPlaybackFrame(startEditedMs);
+    }
+
+    private void PausePreviewPlayback()
+    {
+        if (!_isPreviewPlaying && !_previewPlaybackTimer.IsEnabled)
+            return;
+
+        _previewPlaybackTimer.Stop();
+        _previewPlaybackClock.Reset();
+        _pendingPlaybackEditedMs = null;
+        _isPreviewPlaying = false;
+        UpdatePlaybackUiState();
+    }
+
+    private void UpdatePlaybackUiState()
+        => PlayPauseButton.Content = _isPreviewPlaying ? "Pause" : "Play";
+
+    private void PrepareForManualPreview(double targetEditedMs)
+    {
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+    }
+
+    private bool RequiresPreviewPlaybackReset(double requestedEditedMs)
+    {
+        lock (_previewPlaybackSessionGate)
+        {
+            return RequiresBackwardPlaybackReset(
+                _previewPlaybackSession?.LastRenderedEditedMs,
+                requestedEditedMs);
+        }
+    }
+
+    private void RequestPlaybackFrame(double editedMs)
+    {
+        _pendingPlaybackEditedMs = editedMs;
+        if (_previewPlaybackRenderInFlight)
+            return;
+
+        _ = ProcessPlaybackPreviewAsync();
+    }
+
+    private async Task ProcessPlaybackPreviewAsync()
+    {
+        if (_previewPlaybackRenderInFlight)
+            return;
+
+        _previewPlaybackRenderInFlight = true;
+        try
+        {
+            while (_pendingPlaybackEditedMs.HasValue)
+            {
+                double targetEditedMs = _pendingPlaybackEditedMs.Value;
+                _pendingPlaybackEditedMs = null;
+                long stateVersion = Interlocked.Read(ref _previewStateVersion);
+
+                if (_sessionData is null)
+                    return;
+
+                PreviewFrameResult result = await Task.Run(() =>
+                    RenderPlaybackFrame(_sessionData, targetEditedMs, stateVersion));
+
+                if (stateVersion != Interlocked.Read(ref _previewStateVersion))
+                    continue;
+
+                await ApplyPreviewFrameAsync(result);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            PausePreviewPlayback();
+            PreviewPlaceholder.Text = $"Preview unavailable: {ex.Message}";
+            PreviewPlaceholder.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            _previewPlaybackRenderInFlight = false;
+            if (_pendingPlaybackEditedMs.HasValue)
+                _ = ProcessPlaybackPreviewAsync();
+        }
+    }
+
+    private PreviewFrameResult RenderPlaybackFrame(
+        RecordingSessionData sessionData,
+        double targetEditedMs,
+        long expectedStateVersion)
+    {
+        lock (_previewPlaybackSessionGate)
+        {
+            if (expectedStateVersion != Interlocked.Read(ref _previewStateVersion))
+                throw new OperationCanceledException();
+
+            PreviewPlaybackSession? playbackSession = _previewPlaybackSession;
+            if (playbackSession is null
+                || RequiresBackwardPlaybackReset(
+                    playbackSession.LastRenderedEditedMs,
+                    targetEditedMs))
+            {
+                playbackSession?.Dispose();
+                playbackSession = new PreviewPlaybackSession(
+                    sessionData,
+                    (_previewPlaybackSettingsSnapshot ?? _currentSettings).Clone());
+                _previewPlaybackSession = playbackSession;
+            }
+
+            return playbackSession.Render(targetEditedMs);
+        }
+    }
+
+    private void InvalidatePreviewPlaybackSession()
+    {
+        lock (_previewPlaybackSessionGate)
+        {
+            _previewPlaybackSession?.Dispose();
+            _previewPlaybackSession = null;
+            _previewPlaybackSettingsSnapshot = null;
+        }
+
+        _pendingPlaybackEditedMs = null;
+        Interlocked.Increment(ref _previewStateVersion);
+    }
+
+    private async Task ApplyPreviewFrameAsync(PreviewFrameResult result)
+    {
+        using var bitmap = new SoftwareBitmap(
+            BitmapPixelFormat.Bgra8,
+            result.Width,
+            result.Height,
+            BitmapAlphaMode.Premultiplied);
+        bitmap.CopyFromBuffer(result.Pixels.AsBuffer());
+
+        var source = new SoftwareBitmapSource();
+        await source.SetBitmapAsync(bitmap);
+
+        PreviewImage.Source = source;
+        PreviewImage.Visibility = Visibility.Visible;
+        PreviewPlaceholder.Visibility = Visibility.Collapsed;
+    }
+
+    private void SetPlayheadSeconds(double seconds)
+    {
+        _timelineUiUpdating = true;
+        try
+        {
+            PlayheadSlider.Value = ClampSeconds(seconds, PlayheadSlider.Maximum);
+            PlayheadValueText.Text = $"Playhead: {PlayheadSlider.Value:F2}s";
+        }
+        finally
+        {
+            _timelineUiUpdating = false;
+        }
+    }
 
     private void RefreshAudioUi()
     {
@@ -1019,4 +1277,22 @@ public sealed partial class ExportWindow : Window
         || ReferenceEquals(sender, ContentMaskWidthSlider)
         || ReferenceEquals(sender, ContentMaskHeightSlider)
         || ReferenceEquals(sender, ContentMaskOpacitySlider);
+
+    private static double ClampEditedMs(double editedMs, double editedDurationMs)
+        => Math.Min(Math.Max(0, editedMs), editedDurationMs);
+
+    private static bool RequiresBackwardPlaybackReset(double? lastRenderedEditedMs, double requestedEditedMs)
+        => lastRenderedEditedMs.HasValue
+        && requestedEditedMs + 0.01 < lastRenderedEditedMs.Value;
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        _previewPlaybackTimer.Tick -= OnPreviewPlaybackTick;
+        Closed -= OnWindowClosed;
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
+    }
 }

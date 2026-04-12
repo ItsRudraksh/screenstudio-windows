@@ -85,7 +85,7 @@ public static class PreviewFrameRenderer
         return new PreviewFrameResult(outputBuffer, compositor.CanvasWidth, compositor.CanvasHeight);
     }
 
-    private static string? GetActiveKeyboardHud(
+    internal static string? GetActiveKeyboardHud(
         KeyboardEventData[] events, double timestampMs, ExportSettings settings)
     {
         if (!settings.KeyboardHudEnabled || events.Length == 0)
@@ -144,7 +144,7 @@ public static class PreviewFrameRenderer
         return string.Join(" + ", parts);
     }
 
-    private static ClickIndicatorState[] GetActiveClickIndicators(
+    internal static ClickIndicatorState[] GetActiveClickIndicators(
         ClickEventData[] clicks, double timestampMs, ExportSettings settings)
     {
         if (!settings.ClickIndicatorEnabled || clicks.Length == 0)
