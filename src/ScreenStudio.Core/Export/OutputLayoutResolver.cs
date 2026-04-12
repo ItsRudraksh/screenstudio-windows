@@ -14,6 +14,10 @@ public static class OutputLayoutResolver
         var layoutPreset = settings.OutputLayoutPreset != OutputLayoutPreset.SourceDefault
             ? settings.OutputLayoutPreset
             : platformDefaults.LayoutPreset;
+        var sourceViewportRect = SourceViewportMapper.ResolvePixelViewport(sourceWidth, sourceHeight, settings.CropRegion);
+        var sourceViewportNormalizedRect = SourceViewportMapper.ResolveNormalizedViewport(settings.CropRegion);
+        float viewportWidth = sourceViewportRect.Width;
+        float viewportHeight = sourceViewportRect.Height;
 
         int padding = Math.Max(0, settings.Padding);
         int canvasWidth;
@@ -31,21 +35,25 @@ public static class OutputLayoutResolver
         }
         else if (layoutPreset == OutputLayoutPreset.Vertical9x16)
         {
-            int portraitWidth = Math.Max(360, Math.Min(sourceHeight, 1080));
+            int portraitWidth = Math.Max(360, Math.Min((int)MathF.Round(viewportHeight), 1080));
             canvasWidth = RoundUpToEven(portraitWidth);
             canvasHeight = RoundUpToEven((int)MathF.Round(canvasWidth * (16f / 9f)));
         }
         else
         {
-            canvasWidth = RoundUpToEven(sourceWidth + (padding * 2));
-            canvasHeight = RoundUpToEven(sourceHeight + (padding * 2));
+            canvasWidth = RoundUpToEven((int)MathF.Ceiling(viewportWidth) + (padding * 2));
+            canvasHeight = RoundUpToEven((int)MathF.Ceiling(viewportHeight) + (padding * 2));
         }
 
         if (layoutPreset == OutputLayoutPreset.SourceDefault
             && settings.OutputWidth <= 0
             && settings.OutputHeight <= 0
             && platformDefaults.OutputWidth <= 0
-            && platformDefaults.OutputHeight <= 0)
+            && platformDefaults.OutputHeight <= 0
+            && sourceViewportNormalizedRect.Left == 0f
+            && sourceViewportNormalizedRect.Top == 0f
+            && sourceViewportNormalizedRect.Right == 1f
+            && sourceViewportNormalizedRect.Bottom == 1f)
         {
             var legacyScreenRect = new OutputRectF(
                 padding,
@@ -65,7 +73,11 @@ public static class OutputLayoutResolver
                 legacyScreenRect,
                 legacySafeRect,
                 legacySafeRect,
-                ScreenScale: 1f);
+                ScreenScale: 1f,
+                SourceWidth: sourceWidth,
+                SourceHeight: sourceHeight,
+                SourceViewportRect: sourceViewportRect,
+                SourceViewportNormalizedRect: sourceViewportNormalizedRect);
         }
 
         var fullSafeRect = new OutputRectF(
@@ -85,8 +97,8 @@ public static class OutputLayoutResolver
                 Math.Max(fullSafeRect.Top + topInset + 1f, fullSafeRect.Bottom - reservedOverlayHeight));
 
             var verticalScreenRect = FitRect(
-                sourceWidth,
-                sourceHeight,
+                viewportWidth,
+                viewportHeight,
                 screenAvailableRect,
                 anchorTop: true);
 
@@ -99,7 +111,7 @@ public static class OutputLayoutResolver
                 fullSafeRect.Right,
                 fullSafeRect.Bottom);
 
-            float screenScale = verticalScreenRect.Width / sourceWidth;
+            float screenScale = verticalScreenRect.Width / viewportWidth;
             return new OutputLayoutPlan(
                 layoutPreset,
                 canvasWidth,
@@ -107,12 +119,16 @@ public static class OutputLayoutResolver
                 verticalScreenRect,
                 overlaySafeRect,
                 overlaySafeRect,
-                screenScale);
+                screenScale,
+                sourceWidth,
+                sourceHeight,
+                sourceViewportRect,
+                sourceViewportNormalizedRect);
         }
 
         var defaultScreenRect = FitRect(
-            sourceWidth,
-            sourceHeight,
+            viewportWidth,
+            viewportHeight,
             fullSafeRect,
             anchorTop: false);
         return new OutputLayoutPlan(
@@ -122,12 +138,16 @@ public static class OutputLayoutResolver
             defaultScreenRect,
             fullSafeRect,
             fullSafeRect,
-            defaultScreenRect.Width / sourceWidth);
+            defaultScreenRect.Width / viewportWidth,
+            sourceWidth,
+            sourceHeight,
+            sourceViewportRect,
+            sourceViewportNormalizedRect);
     }
 
     private static OutputRectF FitRect(
-        int sourceWidth,
-        int sourceHeight,
+        float sourceWidth,
+        float sourceHeight,
         OutputRectF bounds,
         bool anchorTop)
     {

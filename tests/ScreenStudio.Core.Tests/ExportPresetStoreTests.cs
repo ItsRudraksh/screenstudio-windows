@@ -62,6 +62,11 @@ public sealed class ExportPresetStoreTests
         Assert.Equal(settings.ContentMask.Width, loaded.Settings.ContentMask.Width);
         Assert.Equal(settings.ContentMask.Height, loaded.Settings.ContentMask.Height);
         Assert.Equal(settings.ContentMask.Opacity, loaded.Settings.ContentMask.Opacity);
+        Assert.Equal(settings.CropRegion.Enabled, loaded.Settings.CropRegion.Enabled);
+        Assert.Equal(settings.CropRegion.Left, loaded.Settings.CropRegion.Left);
+        Assert.Equal(settings.CropRegion.Top, loaded.Settings.CropRegion.Top);
+        Assert.Equal(settings.CropRegion.Width, loaded.Settings.CropRegion.Width);
+        Assert.Equal(settings.CropRegion.Height, loaded.Settings.CropRegion.Height);
     }
 
     [Fact]
@@ -252,6 +257,14 @@ public sealed class ExportPresetStoreTests
             Width = 0.22f,
             Height = 0.28f,
             Opacity = 1f,
+        },
+        CropRegion = new CropRegionSettings
+        {
+            Enabled = true,
+            Left = 0.12f,
+            Top = 0.08f,
+            Width = 0.7f,
+            Height = 0.76f,
         },
         Gif = new GifExportSettings
         {

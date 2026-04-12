@@ -17,4 +17,8 @@ public sealed record OutputLayoutPlan(
     OutputRectF ScreenRect,
     OutputRectF WebcamSafeRect,
     OutputRectF KeyboardHudSafeRect,
-    float ScreenScale);
+    float ScreenScale,
+    int SourceWidth,
+    int SourceHeight,
+    OutputRectF SourceViewportRect,
+    OutputRectF SourceViewportNormalizedRect);

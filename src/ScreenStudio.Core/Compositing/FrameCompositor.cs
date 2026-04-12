@@ -23,6 +23,7 @@ public sealed class FrameCompositor : IDisposable
     private readonly int _canvasHeight;
     private readonly OutputLayoutPlan _layoutPlan;
     private readonly SKRect _screenRect;
+    private readonly SKRect _sourceViewportRect;
     private readonly FocusRegionResolvedRegion? _focusRegion;
     private readonly ContentMaskResolvedRegion? _contentMask;
 
@@ -69,6 +70,7 @@ public sealed class FrameCompositor : IDisposable
         _canvasWidth = _layoutPlan.CanvasWidth;
         _canvasHeight = _layoutPlan.CanvasHeight;
         _screenRect = ToSkRect(_layoutPlan.ScreenRect);
+        _sourceViewportRect = ToSkRect(_layoutPlan.SourceViewportRect);
         _contentMask = ContentMaskResolver.Resolve(sourceWidth, sourceHeight, _layoutPlan, settings.ContentMask);
         _focusRegion = FocusRegionResolver.Resolve(sourceWidth, sourceHeight, _layoutPlan, settings.FocusRegion);
 
@@ -207,8 +209,9 @@ public sealed class FrameCompositor : IDisposable
         bool hasZoom = zoom.Scale > 1.001f;
         if (hasZoom)
         {
-            float canvasFocusX = MapSourceToCanvasX(zoom.FocusX);
-            float canvasFocusY = MapSourceToCanvasY(zoom.FocusY);
+            var clampedFocus = SourceViewportMapper.ClampSourcePointToViewport(zoom.FocusX, zoom.FocusY, _layoutPlan);
+            float canvasFocusX = MapSourceToCanvasX(clampedFocus.X);
+            float canvasFocusY = MapSourceToCanvasY(clampedFocus.Y);
 
             var zoomMatrix = SKMatrix.Identity;
             zoomMatrix = zoomMatrix.PostConcat(
@@ -255,7 +258,7 @@ public sealed class FrameCompositor : IDisposable
 
         _canvas.Save();
         _canvas.ClipRoundRect(roundRect, antialias: true);
-        _canvas.DrawBitmap(_sourceBitmap, _screenRect, drawPaint);
+        _canvas.DrawBitmap(_sourceBitmap, _sourceViewportRect, _screenRect, drawPaint);
         if (_contentMaskRenderer is not null && _contentMask is not null)
             _contentMaskRenderer.Draw(_canvas, ToSkRect(_contentMask.CanvasRect), _contentMask.Opacity);
         if (_focusRegionRenderer is not null && _focusRegion is not null)
@@ -263,17 +266,18 @@ public sealed class FrameCompositor : IDisposable
         _canvas.Restore();
 
         // Layer 5: Cursor overlay at smoothed position (in source coords → offset by padding)
-        float sourceCursorCanvasX = MapSourceToCanvasX(cursor.SourceX);
-        float sourceCursorCanvasY = MapSourceToCanvasY(cursor.SourceY);
-        _cursorRenderer.Draw(
-            _canvas,
-            sourceCursorCanvasX,
-            sourceCursorCanvasY,
-            cursor.CursorType,
-            _settings.CursorScale * _layoutPlan.ScreenScale,
-            cursor.Opacity);
+        if (TryMapSourceToCanvas(cursor.SourceX, cursor.SourceY, out float sourceCursorCanvasX, out float sourceCursorCanvasY))
+        {
+            _cursorRenderer.Draw(
+                _canvas,
+                sourceCursorCanvasX,
+                sourceCursorCanvasY,
+                cursor.CursorType,
+                _settings.CursorScale * _layoutPlan.ScreenScale,
+                cursor.Opacity);
+        }
 
-        SKPoint? visibleCursorPoint = cursor.IsVisible
+        SKPoint? visibleCursorPoint = cursor.IsVisible && TryMapSourceToCanvas(cursor.SourceX, cursor.SourceY, out _, out _)
             ? GetVisibleCursorCanvasPoint(cursor.SourceX, cursor.SourceY, zoom)
             : null;
 
@@ -283,8 +287,9 @@ public sealed class FrameCompositor : IDisposable
             for (int i = 0; i < activeClicks.Length; i++)
             {
                 var click = activeClicks[i];
-                float cX = MapSourceToCanvasX(click.X);
-                float cY = MapSourceToCanvasY(click.Y);
+                if (!TryMapSourceToCanvas(click.X, click.Y, out float cX, out float cY))
+                    continue;
+
                 _clickRenderer.Draw(_canvas, cX, cY, click.Progress,
                     _settings.ClickIndicatorColor, _settings.ClickIndicatorMaxRadius * _layoutPlan.ScreenScale);
             }
@@ -322,23 +327,32 @@ public sealed class FrameCompositor : IDisposable
         float sourceY,
         ZoomState zoom)
     {
-        if (zoom.Scale <= 1.001f)
-            return new SKPoint(MapSourceToCanvasX(sourceX), MapSourceToCanvasY(sourceY));
+        if (!TryMapSourceToCanvas(sourceX, sourceY, out float mappedSourceX, out float mappedSourceY))
+            return default;
 
-        float canvasFocusX = MapSourceToCanvasX(zoom.FocusX);
-        float canvasFocusY = MapSourceToCanvasY(zoom.FocusY);
-        float mappedSourceX = MapSourceToCanvasX(sourceX);
-        float mappedSourceY = MapSourceToCanvasY(sourceY);
+        if (zoom.Scale <= 1.001f)
+            return new SKPoint(mappedSourceX, mappedSourceY);
+
+        var clampedFocus = SourceViewportMapper.ClampSourcePointToViewport(zoom.FocusX, zoom.FocusY, _layoutPlan);
+        float canvasFocusX = MapSourceToCanvasX(clampedFocus.X);
+        float canvasFocusY = MapSourceToCanvasY(clampedFocus.Y);
         float finalX = ((mappedSourceX - canvasFocusX) * zoom.Scale) + (_canvasWidth / 2f);
         float finalY = ((mappedSourceY - canvasFocusY) * zoom.Scale) + (_canvasHeight / 2f);
         return new SKPoint(finalX, finalY);
     }
 
-    private float MapSourceToCanvasX(float sourceX) =>
-        _screenRect.Left + ((sourceX / _sourceWidth) * _screenRect.Width);
+    private bool TryMapSourceToCanvas(float sourceX, float sourceY, out float canvasX, out float canvasY)
+        => SourceViewportMapper.TryMapSourcePointToCanvas(sourceX, sourceY, _layoutPlan, out canvasX, out canvasY);
 
-    private float MapSourceToCanvasY(float sourceY) =>
-        _screenRect.Top + ((sourceY / _sourceHeight) * _screenRect.Height);
+    private float MapSourceToCanvasX(float sourceX)
+        => SourceViewportMapper.TryMapSourcePointToCanvas(sourceX, _layoutPlan.SourceViewportRect.Top, _layoutPlan, out float canvasX, out _)
+            ? canvasX
+            : _screenRect.Left;
+
+    private float MapSourceToCanvasY(float sourceY)
+        => SourceViewportMapper.TryMapSourcePointToCanvas(_layoutPlan.SourceViewportRect.Left, sourceY, _layoutPlan, out _, out float canvasY)
+            ? canvasY
+            : _screenRect.Top;
 
     private static SKRect ToSkRect(OutputRectF rect) =>
         new(rect.Left, rect.Top, rect.Right, rect.Bottom);

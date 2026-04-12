@@ -87,7 +87,11 @@ public sealed class FocusRegionResolverTests
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
-            1f);
+            1f,
+            100,
+            100,
+            new OutputRectF(0, 0, 100, 100),
+            new OutputRectF(0, 0, 1, 1));
 
         var resolved = FocusRegionResolver.Resolve(100, 100, layoutPlan, settings);
 
@@ -109,8 +113,79 @@ public sealed class FocusRegionResolverTests
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
-            1f);
+            1f,
+            100,
+            100,
+            new OutputRectF(0, 0, 100, 100),
+            new OutputRectF(0, 0, 1, 1));
 
         Assert.Null(FocusRegionResolver.Resolve(100, 100, layoutPlan, new FocusRegionSettings()));
+    }
+
+    [Fact]
+    public void Resolve_CropViewport_IntersectsRegionBeforeCanvasProjection()
+    {
+        var settings = new ExportSettings
+        {
+            Padding = 40,
+            OutputLayoutPreset = OutputLayoutPreset.SourceDefault,
+            CropRegion = new CropRegionSettings
+            {
+                Enabled = true,
+                Left = 0.25f,
+                Top = 0.25f,
+                Width = 0.5f,
+                Height = 0.5f,
+            },
+            FocusRegion = new FocusRegionSettings
+            {
+                Enabled = true,
+                Left = 0.1f,
+                Top = 0.2f,
+                Width = 0.35f,
+                Height = 0.45f,
+            },
+        };
+
+        var layoutPlan = OutputLayoutResolver.Resolve(200, 100, settings);
+        var resolved = FocusRegionResolver.Resolve(200, 100, layoutPlan, settings.FocusRegion);
+
+        Assert.NotNull(resolved);
+        Assert.Equal(50f, resolved!.SourceRect.Left);
+        Assert.Equal(25f, resolved.SourceRect.Top);
+        Assert.Equal(90f, resolved.SourceRect.Right);
+        Assert.Equal(65f, resolved.SourceRect.Bottom);
+        Assert.Equal(layoutPlan.ScreenRect.Left, resolved.CanvasRect.Left);
+        Assert.Equal(layoutPlan.ScreenRect.Top, resolved.CanvasRect.Top);
+        Assert.True(resolved.CanvasRect.Right > resolved.CanvasRect.Left);
+        Assert.True(resolved.CanvasRect.Bottom > resolved.CanvasRect.Top);
+    }
+
+    [Fact]
+    public void Resolve_CropViewport_ReturnsNullWhenRegionIsFullyOutsideCrop()
+    {
+        var settings = new ExportSettings
+        {
+            CropRegion = new CropRegionSettings
+            {
+                Enabled = true,
+                Left = 0.5f,
+                Top = 0f,
+                Width = 0.5f,
+                Height = 1f,
+            },
+            FocusRegion = new FocusRegionSettings
+            {
+                Enabled = true,
+                Left = 0f,
+                Top = 0.1f,
+                Width = 0.2f,
+                Height = 0.3f,
+            },
+        };
+
+        var layoutPlan = OutputLayoutResolver.Resolve(200, 100, settings);
+
+        Assert.Null(FocusRegionResolver.Resolve(200, 100, layoutPlan, settings.FocusRegion));
     }
 }

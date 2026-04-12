@@ -5,6 +5,7 @@ public sealed class ExportSettings
     public ExportSettings()
     {
         Gif = new GifExportSettings();
+        CropRegion = new CropRegionSettings();
         FocusRegion = new FocusRegionSettings();
         ContentMask = new ContentMaskSettings();
     }
@@ -37,6 +38,7 @@ public sealed class ExportSettings
     public float ZoomLevel { get; set; } = 1.5f;                      // 1.5× = 50% closer
     public int ZoomHoldDurationMs { get; set; } = 800;
     public int ZoomTransitionDurationMs { get; set; } = 400;
+    public CropRegionSettings CropRegion { get; set; }
     public FocusRegionSettings FocusRegion { get; set; }
     public ContentMaskSettings ContentMask { get; set; }
 
@@ -109,6 +111,7 @@ public sealed class ExportSettings
         ZoomLevel = ZoomLevel,
         ZoomHoldDurationMs = ZoomHoldDurationMs,
         ZoomTransitionDurationMs = ZoomTransitionDurationMs,
+        CropRegion = CropRegion?.Clone() ?? new CropRegionSettings(),
         FocusRegion = FocusRegion?.Clone() ?? new FocusRegionSettings(),
         ContentMask = ContentMask?.Clone() ?? new ContentMaskSettings(),
         MotionBlurEnabled = MotionBlurEnabled,

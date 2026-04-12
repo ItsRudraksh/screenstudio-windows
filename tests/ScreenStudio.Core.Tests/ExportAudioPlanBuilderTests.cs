@@ -76,6 +76,7 @@ public class ExportAudioPlanBuilderTests
                 MicAudioStartOffsetTicks = 5_000,
             },
             TimelineEdits = TimelineEditDocument.CreateDefault(5_000),
+            ManualZoom = ManualZoomDocument.CreateDefault(5_000),
             CursorEvents = Array.Empty<ScreenStudio.Core.PostProcessing.CursorPoint>(),
             ClickEvents = Array.Empty<ScreenStudio.Core.PostProcessing.ClickEventData>(),
             KeyboardEvents = Array.Empty<KeyboardEventData>(),

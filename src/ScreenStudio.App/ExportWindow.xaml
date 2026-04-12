@@ -18,7 +18,8 @@
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         BorderThickness="1">
-                    <Grid>
+                    <Grid x:Name="PreviewSurfaceGrid"
+                          SizeChanged="OnPreviewSurfaceSizeChanged">
                         <TextBlock x:Name="PreviewPlaceholder"
                                    Text="Generating preview…"
                                    HorizontalAlignment="Center"
@@ -28,6 +29,100 @@
                         <Image x:Name="PreviewImage"
                                Stretch="Uniform"
                                Visibility="Collapsed" />
+                        <Canvas x:Name="ManualZoomOverlayCanvas"
+                                Background="Transparent"
+                                Visibility="Collapsed"
+                                PointerMoved="OnManualZoomOverlayPointerMoved"
+                                PointerReleased="OnManualZoomOverlayPointerReleased"
+                                PointerCaptureLost="OnManualZoomOverlayPointerCaptureLost">
+                            <Border x:Name="ManualZoomOverlayBorder"
+                                    Width="0"
+                                    Height="0"
+                                    BorderThickness="2"
+                                    CornerRadius="6"
+                                    BorderBrush="#FFF97316"
+                                    Background="#22F97316"
+                                    PointerPressed="OnManualZoomOverlayMovePressed" />
+                            <Border x:Name="ManualZoomOverlayHandleTopLeft"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FFF97316"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnManualZoomOverlayTopLeftHandlePressed" />
+                            <Border x:Name="ManualZoomOverlayHandleTopRight"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FFF97316"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnManualZoomOverlayTopRightHandlePressed" />
+                            <Border x:Name="ManualZoomOverlayHandleBottomLeft"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FFF97316"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnManualZoomOverlayBottomLeftHandlePressed" />
+                            <Border x:Name="ManualZoomOverlayHandleBottomRight"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FFF97316"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnManualZoomOverlayBottomRightHandlePressed" />
+                        </Canvas>
+                        <Canvas x:Name="CropOverlayCanvas"
+                                Background="Transparent"
+                                Visibility="Collapsed"
+                                PointerMoved="OnCropOverlayPointerMoved"
+                                PointerReleased="OnCropOverlayPointerReleased"
+                                PointerCaptureLost="OnCropOverlayPointerCaptureLost">
+                            <Border x:Name="CropOverlayBorder"
+                                    Width="0"
+                                    Height="0"
+                                    BorderThickness="2"
+                                    CornerRadius="6"
+                                    BorderBrush="#FF14B8A6"
+                                    Background="#2214B8A6"
+                                    PointerPressed="OnCropOverlayMovePressed" />
+                            <Border x:Name="CropOverlayHandleTopLeft"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FF14B8A6"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnCropOverlayTopLeftHandlePressed" />
+                            <Border x:Name="CropOverlayHandleTopRight"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FF14B8A6"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnCropOverlayTopRightHandlePressed" />
+                            <Border x:Name="CropOverlayHandleBottomLeft"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FF14B8A6"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnCropOverlayBottomLeftHandlePressed" />
+                            <Border x:Name="CropOverlayHandleBottomRight"
+                                    Width="14"
+                                    Height="14"
+                                    CornerRadius="7"
+                                    Background="#FF14B8A6"
+                                    BorderBrush="White"
+                                    BorderThickness="1"
+                                    PointerPressed="OnCropOverlayBottomRightHandlePressed" />
+                        </Canvas>
                     </Grid>
                 </Border>
 
@@ -81,6 +176,61 @@
                                        SpinButtonPlacementMode="Compact"
                                        ValueChanged="OnSelectionChanged" />
                         </Grid>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Manual Zoom"
+                                       Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="Manual zoom regions override click zoom while active."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="WrapWholeWords" />
+
+                            <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*"
+                                  ColumnSpacing="8">
+                                <Button x:Name="AddManualZoomRegionButton"
+                                        Content="Add Region"
+                                        Click="OnAddManualZoomRegionClick" />
+                                <Button x:Name="AddManualZoomFromSelectionButton"
+                                        Grid.Column="1"
+                                        Content="Add From Selection"
+                                        Click="OnAddManualZoomFromSelectionClick" />
+                                <Button x:Name="DeleteManualZoomRegionButton"
+                                        Grid.Column="2"
+                                        Content="Delete Selected"
+                                        Click="OnDeleteManualZoomRegionClick" />
+                                <Button x:Name="ClearManualZoomRegionsButton"
+                                        Grid.Column="3"
+                                        Content="Clear All"
+                                        Click="OnClearManualZoomRegionsClick" />
+                                <TextBlock x:Name="ManualZoomLaneSummaryText"
+                                           Grid.Column="4"
+                                           VerticalAlignment="Center"
+                                           HorizontalAlignment="Right"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12"
+                                           Text="No manual zoom regions" />
+                            </Grid>
+
+                            <Border Padding="8"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <Grid>
+                                    <Canvas x:Name="ManualZoomTimelineCanvas"
+                                            Height="44"
+                                            Background="Transparent"
+                                            SizeChanged="OnManualZoomTimelineCanvasSizeChanged"
+                                            PointerMoved="OnManualZoomTimelinePointerMoved"
+                                            PointerReleased="OnManualZoomTimelinePointerReleased"
+                                            PointerCaptureLost="OnManualZoomTimelinePointerCaptureLost" />
+                                    <TextBlock x:Name="ManualZoomTimelineEmptyText"
+                                               Text="Add a region to start manual zoom authoring."
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
 
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
                             <Button Content="Trim Start" Click="OnTrimStartClick" />
@@ -145,6 +295,155 @@
                         <TextBlock x:Name="ZoomValueText"
                                    Text="1.5×"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FontSize="12" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Spatial Crop"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Crop the recorded source before layout fitting." />
+                            <ToggleSwitch x:Name="CropToggle"
+                                          IsOn="False"
+                                          Toggled="OnSettingChanged" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="CropControlsPanel"
+                                    Spacing="8"
+                                    Visibility="Collapsed">
+                            <Grid ColumnDefinitions="Auto,*"
+                                  ColumnSpacing="12">
+                                <Button Content="Reset Crop"
+                                        Click="OnResetCropClick" />
+                                <CheckBox x:Name="CropEditOverlayToggle"
+                                          Grid.Column="1"
+                                          Content="Edit on preview"
+                                          IsChecked="True"
+                                          Checked="OnSettingChanged"
+                                          Unchecked="OnSettingChanged"
+                                          VerticalAlignment="Center" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,*"
+                                  ColumnSpacing="12">
+                                <NumberBox x:Name="CropLeftBox"
+                                           Header="Left (%)"
+                                           Minimum="0"
+                                           Maximum="95"
+                                           Value="0"
+                                           SmallChange="1"
+                                           SpinButtonPlacementMode="Compact"
+                                           ValueChanged="OnCropNumericChanged" />
+                                <NumberBox x:Name="CropTopBox"
+                                           Grid.Column="1"
+                                           Header="Top (%)"
+                                           Minimum="0"
+                                           Maximum="95"
+                                           Value="0"
+                                           SmallChange="1"
+                                           SpinButtonPlacementMode="Compact"
+                                           ValueChanged="OnCropNumericChanged" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,*"
+                                  ColumnSpacing="12">
+                                <NumberBox x:Name="CropWidthBox"
+                                           Header="Width (%)"
+                                           Minimum="5"
+                                           Maximum="100"
+                                           Value="100"
+                                           SmallChange="1"
+                                           SpinButtonPlacementMode="Compact"
+                                           ValueChanged="OnCropNumericChanged" />
+                                <NumberBox x:Name="CropHeightBox"
+                                           Grid.Column="1"
+                                           Header="Height (%)"
+                                           Minimum="5"
+                                           Maximum="100"
+                                           Value="100"
+                                           SmallChange="1"
+                                           SpinButtonPlacementMode="Compact"
+                                           ValueChanged="OnCropNumericChanged" />
+                            </Grid>
+
+                            <TextBlock x:Name="CropPixelReadoutText"
+                                       Text="Crop viewport: full frame"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="WrapWholeWords"
+                                       FontSize="12" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Manual Zoom"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <TextBlock x:Name="ManualZoomSelectionText"
+                                   Text="No manual zoom region selected."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                            <NumberBox x:Name="ManualZoomStartBox"
+                                       Header="Start (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnManualZoomTimingChanged" />
+                            <NumberBox x:Name="ManualZoomEndBox"
+                                       Grid.Column="1"
+                                       Header="End (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnManualZoomTimingChanged" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                            <NumberBox x:Name="ManualZoomLeftBox"
+                                       Header="Left (%)"
+                                       Minimum="0"
+                                       Maximum="100"
+                                       SmallChange="1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnManualZoomGeometryChanged" />
+                            <NumberBox x:Name="ManualZoomTopBox"
+                                       Grid.Column="1"
+                                       Header="Top (%)"
+                                       Minimum="0"
+                                       Maximum="100"
+                                       SmallChange="1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnManualZoomGeometryChanged" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                            <NumberBox x:Name="ManualZoomWidthBox"
+                                       Header="Width (%)"
+                                       Minimum="1"
+                                       Maximum="100"
+                                       SmallChange="1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnManualZoomGeometryChanged" />
+                            <NumberBox x:Name="ManualZoomHeightBox"
+                                       Grid.Column="1"
+                                       Header="Height (%)"
+                                       Minimum="1"
+                                       Maximum="100"
+                                       SmallChange="1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnManualZoomGeometryChanged" />
+                        </Grid>
+
+                        <TextBlock x:Name="ManualZoomTimingSummaryText"
+                                   Text="Transition and hold timing will appear once a region is selected."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+
+                        <TextBlock Text="Resize the focus box values to change zoom amount. New or edited regions store an explicit zoom override."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords"
                                    FontSize="12" />
                     </StackPanel>
 

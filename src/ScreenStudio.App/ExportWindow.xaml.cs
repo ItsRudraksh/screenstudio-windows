@@ -1,6 +1,9 @@
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Export;
@@ -8,6 +11,7 @@ using ScreenStudio.Core.Models;
 using ScreenStudio.Core.Presets;
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Pickers;
 
@@ -18,6 +22,34 @@ namespace ScreenStudio.App;
 /// </summary>
 public sealed partial class ExportWindow : Window
 {
+    private enum ManualZoomTimelineDragMode
+    {
+        None,
+        Move,
+        ResizeStart,
+        ResizeEnd,
+    }
+
+    private enum ManualZoomOverlayDragMode
+    {
+        None,
+        Move,
+        ResizeTopLeft,
+        ResizeTopRight,
+        ResizeBottomLeft,
+        ResizeBottomRight,
+    }
+
+    private enum CropOverlayDragMode
+    {
+        None,
+        Move,
+        ResizeTopLeft,
+        ResizeTopRight,
+        ResizeBottomLeft,
+        ResizeBottomRight,
+    }
+
     private readonly string _sessionDir;
     private readonly ExportPresetStore _presetStore;
     private readonly DispatcherTimer _previewPlaybackTimer;
@@ -31,17 +63,43 @@ public sealed partial class ExportWindow : Window
     private IReadOnlyList<ExportPresetSummary> _presetSummaries = Array.Empty<ExportPresetSummary>();
     private bool _isExporting;
     private bool _isPreviewPlaying;
+    private bool _previewStillRenderInFlight;
     private bool _previewPlaybackRenderInFlight;
     private bool _ready;  // true once InitializeComponent has fully run
     private bool _timelineUiUpdating;
     private bool _isSyncingPresetUi;
     private bool _isSyncingSettingsUi;
     private bool _isReusablePresetDirty;
+    private bool _isManualZoomUiUpdating;
     private double? _pendingPlaybackEditedMs;
     private double _playbackStartEditedMs;
     private long _previewStateVersion;
+    private string? _selectedManualZoomRegionId;
     private string? _selectedReusablePresetId;
     private string? _sessionLoadError;
+    private bool _isManualZoomTimelineDragging;
+    private string? _manualZoomTimelineDragRegionId;
+    private ManualZoomTimelineDragMode _manualZoomTimelineDragMode;
+    private Point _manualZoomTimelineDragStartPoint;
+    private double _manualZoomTimelineDragOriginalStartMs;
+    private double _manualZoomTimelineDragOriginalEndMs;
+    private double? _manualZoomTimelinePreviewStartMs;
+    private double? _manualZoomTimelinePreviewEndMs;
+    private bool _isManualZoomOverlayDragging;
+    private ManualZoomOverlayDragMode _manualZoomOverlayDragMode;
+    private Point _manualZoomOverlayDragStartPoint;
+    private ManualZoomFrameRect _manualZoomOverlayDragOriginalRect;
+    private ManualZoomFrameRect? _manualZoomOverlayPreviewRect;
+    private bool _isCropOverlayDragging;
+    private CropOverlayDragMode _cropOverlayDragMode;
+    private Point _cropOverlayDragStartPoint;
+    private OutputRectF _cropOverlayDragOriginalRect;
+    private OutputRectF? _cropOverlayPreviewRect;
+    private double? _pendingStillPreviewEditedMs;
+    private long _stillPreviewRequestVersion;
+
+    private readonly record struct ManualZoomTimelineInteraction(string RegionId, ManualZoomTimelineDragMode Mode);
+    private readonly record struct ManualZoomPreviewLayout(double OffsetX, double OffsetY, double Width, double Height);
 
     public ExportWindow(string sessionDir)
     {
@@ -68,6 +126,7 @@ public sealed partial class ExportWindow : Window
 
             RefreshTimelineUi();
             RefreshAudioUi();
+            RefreshManualZoomUi();
         }
         catch (Exception ex)
         {
@@ -77,13 +136,14 @@ public sealed partial class ExportWindow : Window
             ExportBtn.IsEnabled = false;
         }
 
+        SyncControlsFromCurrentSettings();
         CaptureSettingsFromControls(trackPresetDirty: false);
         RefreshDisplayState();
         LoadReusablePresets();
 
         if (_sessionLoadError is null)
         {
-            _ = GeneratePreviewAsync();
+            RequestStillPreview();
         }
     }
 
@@ -106,7 +166,7 @@ public sealed partial class ExportWindow : Window
         }
 
         if (shouldRefreshPreview)
-            _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+            RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
     private void OnPlatformPresetChanged(object sender, SelectionChangedEventArgs e)
@@ -121,7 +181,7 @@ public sealed partial class ExportWindow : Window
         RefreshDisplayState();
         PausePreviewPlayback();
         InvalidatePreviewPlaybackSession();
-        _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
     private void OnReusablePresetSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -137,7 +197,7 @@ public sealed partial class ExportWindow : Window
             ApplyReusablePresetDocument(_presetStore.Load(summary.PresetId), $"Loaded preset \"{summary.Name}\".");
             PausePreviewPlayback();
             InvalidatePreviewPlaybackSession();
-            _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
         }
         catch (Exception ex)
         {
@@ -160,7 +220,7 @@ public sealed partial class ExportWindow : Window
             return;
 
         PrepareForManualPreview(PlayheadSlider.Value * 1000.0);
-        await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
     private void OnSelectionChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -199,7 +259,7 @@ public sealed partial class ExportWindow : Window
         RefreshDisplayState();
         PausePreviewPlayback();
         InvalidatePreviewPlaybackSession();
-        await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
     private async void OnResetContentMaskClick(object sender, RoutedEventArgs e)
@@ -226,8 +286,366 @@ public sealed partial class ExportWindow : Window
         RefreshDisplayState();
         PausePreviewPlayback();
         InvalidatePreviewPlaybackSession();
-        await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
+
+    private async void OnResetCropClick(object sender, RoutedEventArgs e)
+    {
+        if (!_ready)
+            return;
+
+        _isSyncingSettingsUi = true;
+        try
+        {
+            CropToggle.IsOn = false;
+            CropEditOverlayToggle.IsChecked = true;
+            CropLeftBox.Value = 0;
+            CropTopBox.Value = 0;
+            CropWidthBox.Value = 100;
+            CropHeightBox.Value = 100;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = false;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
+    private void OnCropNumericChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (!_ready || _isSyncingSettingsUi)
+            return;
+
+        NormalizeCropControls();
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
+    private async void OnAddManualZoomRegionClick(object sender, RoutedEventArgs e)
+        => await AddManualZoomRegionAsync(preferSelectionRange: false);
+
+    private async void OnAddManualZoomFromSelectionClick(object sender, RoutedEventArgs e)
+        => await AddManualZoomRegionAsync(preferSelectionRange: true);
+
+    private async void OnDeleteManualZoomRegionClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedManualZoomRegionId is null)
+            return;
+
+        string selectedId = _selectedManualZoomRegionId;
+        await ApplyManualZoomEditAsync(
+            document => ManualZoomEditOperations.DeleteRegion(document, selectedId),
+            "Manual zoom region deleted.");
+    }
+
+    private async void OnClearManualZoomRegionsClick(object sender, RoutedEventArgs e)
+    {
+        await ApplyManualZoomEditAsync(
+            ManualZoomEditOperations.ClearRegions,
+            "Manual zoom regions cleared.");
+    }
+
+    private async void OnManualZoomTimingChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isManualZoomUiUpdating || _selectedManualZoomRegionId is null)
+            return;
+
+        string selectedId = _selectedManualZoomRegionId;
+        double requestedStartMs = Math.Min(ManualZoomStartBox.Value, ManualZoomEndBox.Value) * 1000.0;
+        double requestedEndMs = Math.Max(ManualZoomStartBox.Value, ManualZoomEndBox.Value) * 1000.0;
+
+        await ApplyManualZoomEditAsync(
+            document =>
+            {
+                var current = document.Regions.FirstOrDefault(region => string.Equals(region.Id, selectedId, StringComparison.Ordinal));
+                if (current is null)
+                    return document;
+
+                ManualZoomDocument updated = requestedStartMs <= current.EditedStartMs
+                    ? ManualZoomEditOperations.ResizeRegionStart(document, selectedId, requestedStartMs)
+                    : ManualZoomEditOperations.ResizeRegionEnd(document, selectedId, requestedEndMs);
+
+                updated = requestedStartMs <= current.EditedStartMs
+                    ? ManualZoomEditOperations.ResizeRegionEnd(updated, selectedId, requestedEndMs)
+                    : ManualZoomEditOperations.ResizeRegionStart(updated, selectedId, requestedStartMs);
+
+                return updated;
+            },
+            "Manual zoom timing updated.",
+            selectedId);
+    }
+
+    private async void OnManualZoomGeometryChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isManualZoomUiUpdating || _selectedManualZoomRegionId is null)
+            return;
+
+        string selectedId = _selectedManualZoomRegionId;
+        double aspectRatio = GetManualZoomSourceAspectRatio();
+        double requestedLeft = ManualZoomLeftBox.Value / 100.0;
+        double requestedTop = ManualZoomTopBox.Value / 100.0;
+        double requestedWidth = ManualZoomWidthBox.Value / 100.0;
+        if (ReferenceEquals(sender, ManualZoomHeightBox))
+            requestedWidth = (ManualZoomHeightBox.Value / 100.0) * aspectRatio;
+
+        ManualZoomFrameRect normalizedRect = NormalizeManualZoomFrameRect(new ManualZoomFrameRect(
+            (float)requestedLeft,
+            (float)requestedTop,
+            (float)requestedWidth,
+            (float)(requestedWidth / aspectRatio)));
+
+        await ApplyManualZoomEditAsync(
+            document => ManualZoomEditOperations.UpdateRegionGeometry(
+                document,
+                selectedId,
+                normalizedRect.Left,
+                normalizedRect.Top,
+                normalizedRect.Width,
+                normalizedRect.Height,
+                zoomLevelOverride: null),
+            "Manual zoom focus updated.",
+            selectedId);
+    }
+
+    private void OnManualZoomTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
+        => RenderManualZoomTimeline();
+
+    private void OnManualZoomTimelinePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isManualZoomTimelineDragging || _sessionData is null || _manualZoomTimelineDragRegionId is null)
+            return;
+
+        Point point = e.GetCurrentPoint(ManualZoomTimelineCanvas).Position;
+        double deltaPixels = point.X - _manualZoomTimelineDragStartPoint.X;
+        double durationMs = GetEditedDurationMs();
+        double canvasWidth = ManualZoomTimelineCanvas.ActualWidth;
+        if (durationMs <= 0 || canvasWidth <= 1)
+            return;
+
+        double deltaMs = (deltaPixels / canvasWidth) * durationMs;
+        ManualZoomDocument previewDocument = _manualZoomTimelineDragMode switch
+        {
+            ManualZoomTimelineDragMode.Move => ManualZoomEditOperations.MoveRegion(_sessionData.ManualZoom, _manualZoomTimelineDragRegionId, deltaMs),
+            ManualZoomTimelineDragMode.ResizeStart => ManualZoomEditOperations.ResizeRegionStart(
+                _sessionData.ManualZoom,
+                _manualZoomTimelineDragRegionId,
+                _manualZoomTimelineDragOriginalStartMs + deltaMs),
+            ManualZoomTimelineDragMode.ResizeEnd => ManualZoomEditOperations.ResizeRegionEnd(
+                _sessionData.ManualZoom,
+                _manualZoomTimelineDragRegionId,
+                _manualZoomTimelineDragOriginalEndMs + deltaMs),
+            _ => _sessionData.ManualZoom,
+        };
+
+        ManualZoomRegion? previewRegion = previewDocument.Regions
+            .FirstOrDefault(region => string.Equals(region.Id, _manualZoomTimelineDragRegionId, StringComparison.Ordinal));
+        if (previewRegion is null)
+            return;
+
+        _manualZoomTimelinePreviewStartMs = previewRegion.EditedStartMs;
+        _manualZoomTimelinePreviewEndMs = previewRegion.EditedEndMs;
+        RenderManualZoomTimeline();
+        e.Handled = true;
+    }
+
+    private async void OnManualZoomTimelinePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isManualZoomTimelineDragging || _manualZoomTimelineDragRegionId is null)
+            return;
+
+        string regionId = _manualZoomTimelineDragRegionId;
+        ManualZoomTimelineDragMode dragMode = _manualZoomTimelineDragMode;
+        double? previewStartMs = _manualZoomTimelinePreviewStartMs;
+        double? previewEndMs = _manualZoomTimelinePreviewEndMs;
+        double originalStartMs = _manualZoomTimelineDragOriginalStartMs;
+        double originalEndMs = _manualZoomTimelineDragOriginalEndMs;
+        EndManualZoomTimelineDrag();
+
+        if (previewStartMs is null || previewEndMs is null)
+            return;
+
+        switch (dragMode)
+        {
+            case ManualZoomTimelineDragMode.Move:
+            {
+                double deltaMs = previewStartMs.Value - originalStartMs;
+                if (Math.Abs(deltaMs) < 0.1)
+                    return;
+
+                await ApplyManualZoomEditAsync(
+                    document => ManualZoomEditOperations.MoveRegion(document, regionId, deltaMs),
+                    "Manual zoom region moved.",
+                    regionId);
+                break;
+            }
+            case ManualZoomTimelineDragMode.ResizeStart:
+                if (Math.Abs(previewStartMs.Value - originalStartMs) < 0.1)
+                    return;
+
+                await ApplyManualZoomEditAsync(
+                    document => ManualZoomEditOperations.ResizeRegionStart(document, regionId, previewStartMs.Value),
+                    "Manual zoom timing updated.",
+                    regionId);
+                break;
+            case ManualZoomTimelineDragMode.ResizeEnd:
+                if (Math.Abs(previewEndMs.Value - originalEndMs) < 0.1)
+                    return;
+
+                await ApplyManualZoomEditAsync(
+                    document => ManualZoomEditOperations.ResizeRegionEnd(document, regionId, previewEndMs.Value),
+                    "Manual zoom timing updated.",
+                    regionId);
+                break;
+        }
+    }
+
+    private void OnManualZoomTimelinePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        => EndManualZoomTimelineDrag();
+
+    private void OnPreviewSurfaceSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateManualZoomOverlay();
+        UpdateCropOverlay();
+    }
+
+    private void OnManualZoomOverlayMovePressed(object sender, PointerRoutedEventArgs e)
+        => BeginManualZoomOverlayDrag(e, ManualZoomOverlayDragMode.Move);
+
+    private void OnManualZoomOverlayTopLeftHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginManualZoomOverlayDrag(e, ManualZoomOverlayDragMode.ResizeTopLeft);
+
+    private void OnManualZoomOverlayTopRightHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginManualZoomOverlayDrag(e, ManualZoomOverlayDragMode.ResizeTopRight);
+
+    private void OnManualZoomOverlayBottomLeftHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginManualZoomOverlayDrag(e, ManualZoomOverlayDragMode.ResizeBottomLeft);
+
+    private void OnManualZoomOverlayBottomRightHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginManualZoomOverlayDrag(e, ManualZoomOverlayDragMode.ResizeBottomRight);
+
+    private void OnManualZoomOverlayPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isManualZoomOverlayDragging || _sessionData is null)
+            return;
+
+        if (!TryGetManualZoomPreviewLayout(out ManualZoomPreviewLayout layout))
+            return;
+
+        Point point = e.GetCurrentPoint(ManualZoomOverlayCanvas).Position;
+        double deltaX = (point.X - _manualZoomOverlayDragStartPoint.X) / layout.Width;
+        double deltaY = (point.Y - _manualZoomOverlayDragStartPoint.Y) / layout.Height;
+
+        _manualZoomOverlayPreviewRect = _manualZoomOverlayDragMode switch
+        {
+            ManualZoomOverlayDragMode.Move => MoveManualZoomFrameRect(_manualZoomOverlayDragOriginalRect, deltaX, deltaY),
+            ManualZoomOverlayDragMode.ResizeTopLeft => ResizeManualZoomFrameRect(_manualZoomOverlayDragOriginalRect, ManualZoomOverlayDragMode.ResizeTopLeft, deltaX, deltaY),
+            ManualZoomOverlayDragMode.ResizeTopRight => ResizeManualZoomFrameRect(_manualZoomOverlayDragOriginalRect, ManualZoomOverlayDragMode.ResizeTopRight, deltaX, deltaY),
+            ManualZoomOverlayDragMode.ResizeBottomLeft => ResizeManualZoomFrameRect(_manualZoomOverlayDragOriginalRect, ManualZoomOverlayDragMode.ResizeBottomLeft, deltaX, deltaY),
+            ManualZoomOverlayDragMode.ResizeBottomRight => ResizeManualZoomFrameRect(_manualZoomOverlayDragOriginalRect, ManualZoomOverlayDragMode.ResizeBottomRight, deltaX, deltaY),
+            _ => _manualZoomOverlayDragOriginalRect,
+        };
+
+        UpdateManualZoomOverlay();
+        e.Handled = true;
+    }
+
+    private async void OnManualZoomOverlayPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isManualZoomOverlayDragging || _selectedManualZoomRegionId is null)
+            return;
+
+        string regionId = _selectedManualZoomRegionId;
+        ManualZoomFrameRect? previewRect = _manualZoomOverlayPreviewRect;
+        ManualZoomFrameRect originalRect = _manualZoomOverlayDragOriginalRect;
+        EndManualZoomOverlayDrag();
+        if (previewRect is null)
+            return;
+
+        if (AreEquivalent(previewRect.Value, originalRect))
+            return;
+
+        await ApplyManualZoomEditAsync(
+            document => ManualZoomEditOperations.UpdateRegionGeometry(
+                document,
+                regionId,
+                previewRect.Value.Left,
+                previewRect.Value.Top,
+                previewRect.Value.Width,
+                previewRect.Value.Height,
+                zoomLevelOverride: null),
+            "Manual zoom focus updated.",
+            regionId);
+    }
+
+    private void OnManualZoomOverlayPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        => EndManualZoomOverlayDrag();
+
+    private void OnCropOverlayMovePressed(object sender, PointerRoutedEventArgs e)
+        => BeginCropOverlayDrag(e, CropOverlayDragMode.Move);
+
+    private void OnCropOverlayTopLeftHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginCropOverlayDrag(e, CropOverlayDragMode.ResizeTopLeft);
+
+    private void OnCropOverlayTopRightHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginCropOverlayDrag(e, CropOverlayDragMode.ResizeTopRight);
+
+    private void OnCropOverlayBottomLeftHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginCropOverlayDrag(e, CropOverlayDragMode.ResizeBottomLeft);
+
+    private void OnCropOverlayBottomRightHandlePressed(object sender, PointerRoutedEventArgs e)
+        => BeginCropOverlayDrag(e, CropOverlayDragMode.ResizeBottomRight);
+
+    private void OnCropOverlayPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isCropOverlayDragging)
+            return;
+
+        if (!TryGetManualZoomPreviewLayout(out ManualZoomPreviewLayout layout))
+            return;
+
+        Point point = e.GetCurrentPoint(CropOverlayCanvas).Position;
+        double deltaX = (point.X - _cropOverlayDragStartPoint.X) / layout.Width;
+        double deltaY = (point.Y - _cropOverlayDragStartPoint.Y) / layout.Height;
+
+        _cropOverlayPreviewRect = _cropOverlayDragMode switch
+        {
+            CropOverlayDragMode.Move => MoveCropOverlayRect(_cropOverlayDragOriginalRect, deltaX, deltaY),
+            CropOverlayDragMode.ResizeTopLeft => ResizeCropOverlayRect(_cropOverlayDragOriginalRect, CropOverlayDragMode.ResizeTopLeft, deltaX, deltaY),
+            CropOverlayDragMode.ResizeTopRight => ResizeCropOverlayRect(_cropOverlayDragOriginalRect, CropOverlayDragMode.ResizeTopRight, deltaX, deltaY),
+            CropOverlayDragMode.ResizeBottomLeft => ResizeCropOverlayRect(_cropOverlayDragOriginalRect, CropOverlayDragMode.ResizeBottomLeft, deltaX, deltaY),
+            CropOverlayDragMode.ResizeBottomRight => ResizeCropOverlayRect(_cropOverlayDragOriginalRect, CropOverlayDragMode.ResizeBottomRight, deltaX, deltaY),
+            _ => _cropOverlayDragOriginalRect,
+        };
+
+        UpdateCropOverlay();
+        e.Handled = true;
+    }
+
+    private async void OnCropOverlayPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isCropOverlayDragging || !_cropOverlayPreviewRect.HasValue)
+            return;
+
+        OutputRectF previewRect = _cropOverlayPreviewRect.Value;
+        OutputRectF originalRect = _cropOverlayDragOriginalRect;
+        EndCropOverlayDrag();
+
+        if (AreEquivalent(previewRect, originalRect))
+            return;
+
+        await CommitCropRectAsync(previewRect);
+    }
+
+    private void OnCropOverlayPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        => EndCropOverlayDrag();
 
     private void OnPlayPauseClick(object sender, RoutedEventArgs e)
     {
@@ -243,7 +661,7 @@ public sealed partial class ExportWindow : Window
     private async void OnPreviewHereClick(object sender, RoutedEventArgs e)
     {
         PrepareForManualPreview(PlayheadSlider.Value * 1000.0);
-        await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
     private async void OnTrimStartClick(object sender, RoutedEventArgs e)
@@ -342,7 +760,7 @@ public sealed partial class ExportWindow : Window
         {
             var imported = _presetStore.ImportFromFile(file.Path);
             ApplyReusablePresetDocument(imported, $"Imported preset \"{imported.Name}\".");
-            _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
         }
         catch (Exception ex)
         {
@@ -399,16 +817,51 @@ public sealed partial class ExportWindow : Window
 
     // ── Preview generation ────────────────────────────────────────────────────
 
-    private async Task GeneratePreviewAsync(double? editedMs = null)
+    private void RequestStillPreview(double? editedMs = null)
+    {
+        _pendingStillPreviewEditedMs = editedMs ?? (PlayheadSlider.Value * 1000.0);
+        Interlocked.Increment(ref _stillPreviewRequestVersion);
+        if (_previewStillRenderInFlight)
+            return;
+
+        _ = ProcessStillPreviewAsync();
+    }
+
+    private async Task ProcessStillPreviewAsync()
+    {
+        if (_previewStillRenderInFlight)
+            return;
+
+        _previewStillRenderInFlight = true;
+        try
+        {
+            while (_pendingStillPreviewEditedMs.HasValue)
+            {
+                double targetEditedMs = _pendingStillPreviewEditedMs.Value;
+                _pendingStillPreviewEditedMs = null;
+                long requestVersion = Interlocked.Read(ref _stillPreviewRequestVersion);
+                await GeneratePreviewAsync(targetEditedMs, requestVersion);
+            }
+        }
+        finally
+        {
+            _previewStillRenderInFlight = false;
+            if (_pendingStillPreviewEditedMs.HasValue)
+                _ = ProcessStillPreviewAsync();
+        }
+    }
+
+    private async Task GeneratePreviewAsync(double? editedMs = null, long? expectedRequestVersion = null)
     {
         long stateVersion = Interlocked.Read(ref _previewStateVersion);
+        long requestVersion = expectedRequestVersion ?? Interlocked.Read(ref _stillPreviewRequestVersion);
 
         try
         {
             if (_sessionData is null)
                 return;
 
-            var settings = BuildSettings();
+            var settings = BuildPreviewSettings();
             double targetEditedMs = ClampEditedMs(
                 editedMs ?? PlayheadSlider.Value * 1000.0,
                 GetEditedDurationMs());
@@ -419,11 +872,17 @@ public sealed partial class ExportWindow : Window
             if (stateVersion != Interlocked.Read(ref _previewStateVersion))
                 return;
 
+            if (requestVersion != Interlocked.Read(ref _stillPreviewRequestVersion))
+                return;
+
             await ApplyPreviewFrameAsync(result);
         }
         catch (Exception ex)
         {
             if (stateVersion != Interlocked.Read(ref _previewStateVersion))
+                return;
+
+            if (requestVersion != Interlocked.Read(ref _stillPreviewRequestVersion))
                 return;
 
             PreviewPlaceholder.Text = $"Preview unavailable: {ex.Message}";
@@ -520,8 +979,21 @@ public sealed partial class ExportWindow : Window
         return _currentSettings.Clone();
     }
 
+    private ExportSettings BuildPreviewSettings()
+    {
+        ExportSettings settings = BuildSettings();
+        if (IsCropPreviewEditModeActive())
+        {
+            settings.CropRegion ??= new CropRegionSettings();
+            settings.CropRegion.Enabled = false;
+        }
+
+        return settings;
+    }
+
     private void CaptureSettingsFromControls(bool trackPresetDirty)
     {
+        NormalizeCropControls();
         NormalizeFocusRegionControls();
         NormalizeContentMaskControls();
 
@@ -529,6 +1001,12 @@ public sealed partial class ExportWindow : Window
         _currentSettings.CornerRadius = (float)CornerRadiusSlider.Value;
         _currentSettings.ZoomEnabled = ZoomToggle.IsOn;
         _currentSettings.ZoomLevel = (float)ZoomLevelSlider.Value;
+        _currentSettings.CropRegion ??= new CropRegionSettings();
+        _currentSettings.CropRegion.Enabled = CropToggle.IsOn;
+        _currentSettings.CropRegion.Left = (float)(CropLeftBox.Value / 100.0);
+        _currentSettings.CropRegion.Top = (float)(CropTopBox.Value / 100.0);
+        _currentSettings.CropRegion.Width = (float)(CropWidthBox.Value / 100.0);
+        _currentSettings.CropRegion.Height = (float)(CropHeightBox.Value / 100.0);
         _currentSettings.FocusRegion ??= new FocusRegionSettings();
         _currentSettings.FocusRegion.Enabled = FocusRegionToggle.IsOn;
         _currentSettings.FocusRegion.Left = (float)(FocusRegionLeftSlider.Value / 100.0);
@@ -615,8 +1093,15 @@ public sealed partial class ExportWindow : Window
             CornerRadiusSlider.Value = _currentSettings.CornerRadius;
             ZoomToggle.IsOn = _currentSettings.ZoomEnabled;
             ZoomLevelSlider.Value = _currentSettings.ZoomLevel;
+            _currentSettings.CropRegion ??= new CropRegionSettings();
             _currentSettings.FocusRegion ??= new FocusRegionSettings();
             _currentSettings.ContentMask ??= new ContentMaskSettings();
+            CropToggle.IsOn = _currentSettings.CropRegion.Enabled;
+            CropLeftBox.Value = SanitizeNumberBoxValue(_currentSettings.CropRegion.Left * 100.0, 0.0, CropLeftBox.Minimum, CropLeftBox.Maximum);
+            CropTopBox.Value = SanitizeNumberBoxValue(_currentSettings.CropRegion.Top * 100.0, 0.0, CropTopBox.Minimum, CropTopBox.Maximum);
+            CropWidthBox.Value = SanitizeNumberBoxValue(_currentSettings.CropRegion.Width * 100.0, 100.0, CropWidthBox.Minimum, CropWidthBox.Maximum);
+            CropHeightBox.Value = SanitizeNumberBoxValue(_currentSettings.CropRegion.Height * 100.0, 100.0, CropHeightBox.Minimum, CropHeightBox.Maximum);
+            CropEditOverlayToggle.IsChecked = true;
             FocusRegionToggle.IsOn = _currentSettings.FocusRegion.Enabled;
             FocusRegionLeftSlider.Value = Math.Clamp(_currentSettings.FocusRegion.Left * 100.0, FocusRegionLeftSlider.Minimum, FocusRegionLeftSlider.Maximum);
             FocusRegionTopSlider.Value = Math.Clamp(_currentSettings.FocusRegion.Top * 100.0, FocusRegionTopSlider.Minimum, FocusRegionTopSlider.Maximum);
@@ -671,11 +1156,21 @@ public sealed partial class ExportWindow : Window
         {
             PausePreviewPlayback();
             TimelineEditDocument updated = edit(_sessionData.TimelineEdits);
+            double editedDurationMs = TimelineValidator.Compile(updated).EditedDurationMs;
             updated.Save(_sessionDir);
             _sessionData.TimelineEdits = updated;
+            _sessionData.ManualZoom = ManualZoomValidator.Normalize(new ManualZoomDocument
+            {
+                SchemaVersion = _sessionData.ManualZoom.SchemaVersion,
+                SourceDurationMs = _sessionData.ManualZoom.SourceDurationMs,
+                EditedDurationMs = editedDurationMs,
+                Regions = [.. _sessionData.ManualZoom.Regions],
+            });
+            _sessionData.ManualZoom.Save(_sessionDir);
             InvalidatePreviewPlaybackSession();
             RefreshTimelineUi();
-            await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+            RefreshManualZoomUi();
+            RequestStillPreview(PlayheadSlider.Value * 1000.0);
             ExportStatusText.Text = "Edits saved.";
         }
         catch (Exception ex)
@@ -711,6 +1206,8 @@ public sealed partial class ExportWindow : Window
         {
             _timelineUiUpdating = false;
         }
+
+        RefreshManualZoomUi();
     }
 
     private void OnPreviewPlaybackTick(object? sender, object e)
@@ -782,7 +1279,7 @@ public sealed partial class ExportWindow : Window
             InvalidatePreviewPlaybackSession();
         }
 
-        _previewPlaybackSettingsSnapshot = _currentSettings.Clone();
+        _previewPlaybackSettingsSnapshot = BuildPreviewSettings();
         _playbackStartEditedMs = startEditedMs;
         _pendingPlaybackEditedMs = null;
         _previewPlaybackClock.Restart();
@@ -930,6 +1427,8 @@ public sealed partial class ExportWindow : Window
         PreviewImage.Source = source;
         PreviewImage.Visibility = Visibility.Visible;
         PreviewPlaceholder.Visibility = Visibility.Collapsed;
+        UpdateManualZoomOverlay();
+        UpdateCropOverlay();
     }
 
     private void SetPlayheadSeconds(double seconds)
@@ -970,6 +1469,705 @@ public sealed partial class ExportWindow : Window
             _isSyncingSettingsUi = previousSyncState;
         }
     }
+
+    private async Task AddManualZoomRegionAsync(bool preferSelectionRange)
+    {
+        if (_sessionData is null)
+            return;
+
+        ExportSettings settings = BuildSettings();
+        double editedDurationMs = GetEditedDurationMs();
+        if (editedDurationMs <= 0)
+            return;
+
+        double selectionStartMs = GetSelectionStartMs();
+        double selectionEndMs = GetSelectionEndMs();
+        bool hasSelection = selectionEndMs - selectionStartMs >= 50;
+        double defaultSpanMs = Math.Max(250, settings.ZoomHoldDurationMs + (2 * settings.ZoomTransitionDurationMs));
+
+        double startMs;
+        double endMs;
+        if (preferSelectionRange && hasSelection)
+        {
+            startMs = ClampEditedMs(selectionStartMs, editedDurationMs);
+            endMs = ClampEditedMs(selectionEndMs, editedDurationMs);
+        }
+        else
+        {
+            startMs = ClampEditedMs(PlayheadSlider.Value * 1000.0, editedDurationMs);
+            endMs = Math.Min(editedDurationMs, startMs + defaultSpanMs);
+            if (endMs - startMs < 250)
+            {
+                startMs = Math.Max(0, endMs - 250);
+            }
+        }
+
+        ManualZoomFrameRect rect = ManualZoomAuthoringMath.CreateCenteredRectForZoom(settings.ZoomLevel);
+        string regionId = Guid.NewGuid().ToString("N");
+
+        var region = new ManualZoomRegion
+        {
+            Id = regionId,
+            Enabled = true,
+            EditedStartMs = startMs,
+            EditedEndMs = endMs,
+            Left = rect.Left,
+            Top = rect.Top,
+            Width = rect.Width,
+            Height = rect.Height,
+            ZoomLevelOverride = settings.ZoomLevel,
+        };
+
+        await ApplyManualZoomEditAsync(
+            document => ManualZoomEditOperations.AddRegion(document, region),
+            "Manual zoom region added.",
+            regionId);
+    }
+
+    private async Task ApplyManualZoomEditAsync(
+        Func<ManualZoomDocument, ManualZoomDocument> edit,
+        string successMessage,
+        string? preferredSelectionId = null)
+    {
+        if (_sessionData is null)
+            return;
+
+        try
+        {
+            PausePreviewPlayback();
+            ManualZoomDocument updated = edit(_sessionData.ManualZoom);
+            updated.Save(_sessionDir);
+            _sessionData.ManualZoom = updated;
+
+            _selectedManualZoomRegionId = preferredSelectionId is not null
+                ? updated.Regions.FirstOrDefault(region => string.Equals(region.Id, preferredSelectionId, StringComparison.Ordinal))?.Id
+                : _selectedManualZoomRegionId;
+
+            if (_selectedManualZoomRegionId is null || updated.Regions.All(region => !string.Equals(region.Id, _selectedManualZoomRegionId, StringComparison.Ordinal)))
+                _selectedManualZoomRegionId = updated.Regions.FirstOrDefault()?.Id;
+
+            InvalidatePreviewPlaybackSession();
+            RefreshManualZoomUi();
+            RequestStillPreview(PlayheadSlider.Value * 1000.0);
+            ExportStatusText.Text = successMessage;
+        }
+        catch (Exception ex)
+        {
+            ExportStatusText.Text = $"Manual zoom edit failed: {ex.Message}";
+        }
+    }
+
+    private void RefreshManualZoomUi()
+    {
+        if (!_ready)
+            return;
+
+        ManualZoomDocument? document = _sessionData?.ManualZoom;
+        int regionCount = document?.Regions.Count ?? 0;
+        bool hasSelection = document is not null
+            && _selectedManualZoomRegionId is not null
+            && document.Regions.Any(region => string.Equals(region.Id, _selectedManualZoomRegionId, StringComparison.Ordinal));
+
+        if (!hasSelection)
+            _selectedManualZoomRegionId = document?.Regions.FirstOrDefault()?.Id;
+
+        ManualZoomRegion? selectedRegion = GetSelectedManualZoomRegion();
+
+        _isManualZoomUiUpdating = true;
+        try
+        {
+            double durationSeconds = GetEditedDurationSeconds();
+            ManualZoomStartBox.Maximum = durationSeconds;
+            ManualZoomEndBox.Maximum = durationSeconds;
+
+            bool isRegionSelected = selectedRegion is not null;
+            ManualZoomStartBox.IsEnabled = isRegionSelected;
+            ManualZoomEndBox.IsEnabled = isRegionSelected;
+            ManualZoomLeftBox.IsEnabled = isRegionSelected;
+            ManualZoomTopBox.IsEnabled = isRegionSelected;
+            ManualZoomWidthBox.IsEnabled = isRegionSelected;
+            ManualZoomHeightBox.IsEnabled = isRegionSelected;
+            DeleteManualZoomRegionButton.IsEnabled = isRegionSelected;
+            ClearManualZoomRegionsButton.IsEnabled = regionCount > 0;
+
+            if (selectedRegion is null)
+            {
+                ManualZoomSelectionText.Text = regionCount == 0
+                    ? "No manual zoom region selected."
+                    : "Select a region from the timeline lane.";
+                ManualZoomTimingSummaryText.Text = "Transition and hold timing will appear once a region is selected.";
+                ManualZoomStartBox.Value = 0;
+                ManualZoomEndBox.Value = 0;
+                ManualZoomLeftBox.Value = 0;
+                ManualZoomTopBox.Value = 0;
+                ManualZoomWidthBox.Value = 50;
+                ManualZoomHeightBox.Value = 50;
+            }
+            else
+            {
+                ManualZoomSelectionText.Text = $"Selected region: {selectedRegion.Id}";
+                ManualZoomStartBox.Value = selectedRegion.EditedStartMs / 1000.0;
+                ManualZoomEndBox.Value = selectedRegion.EditedEndMs / 1000.0;
+                ManualZoomLeftBox.Value = selectedRegion.Left * 100.0;
+                ManualZoomTopBox.Value = selectedRegion.Top * 100.0;
+                ManualZoomWidthBox.Value = selectedRegion.Width * 100.0;
+                ManualZoomHeightBox.Value = selectedRegion.Height * 100.0;
+
+                double spanMs = selectedRegion.EditedEndMs - selectedRegion.EditedStartMs;
+                int transitionMs = BuildSettings().ZoomTransitionDurationMs;
+                double effectiveHoldMs = Math.Max(0, spanMs - (2 * transitionMs));
+                ManualZoomTimingSummaryText.Text =
+                    $"Span {spanMs / 1000.0:F2}s · Transition {transitionMs} ms · Effective hold {effectiveHoldMs / 1000.0:F2}s";
+            }
+
+            ManualZoomLaneSummaryText.Text = regionCount == 0
+                ? "No manual zoom regions"
+                : $"{regionCount} manual zoom region(s)";
+            ManualZoomTimelineEmptyText.Visibility = regionCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _isManualZoomUiUpdating = false;
+        }
+
+        RenderManualZoomTimeline();
+        UpdateManualZoomOverlay();
+    }
+
+    private void RenderManualZoomTimeline()
+    {
+        ManualZoomTimelineCanvas.Children.Clear();
+
+        ManualZoomDocument? document = _sessionData?.ManualZoom;
+        if (document is null || document.Regions.Count == 0)
+            return;
+
+        double canvasWidth = ManualZoomTimelineCanvas.ActualWidth;
+        double canvasHeight = ManualZoomTimelineCanvas.Height;
+        double durationMs = GetEditedDurationMs();
+        if (canvasWidth <= 1 || durationMs <= 0)
+            return;
+
+        foreach (ManualZoomRegion region in document.Regions.OrderBy(region => region.EditedStartMs))
+        {
+            double previewStartMs = string.Equals(region.Id, _manualZoomTimelineDragRegionId, StringComparison.Ordinal)
+                && _manualZoomTimelinePreviewStartMs.HasValue
+                ? _manualZoomTimelinePreviewStartMs.Value
+                : region.EditedStartMs;
+            double previewEndMs = string.Equals(region.Id, _manualZoomTimelineDragRegionId, StringComparison.Ordinal)
+                && _manualZoomTimelinePreviewEndMs.HasValue
+                ? _manualZoomTimelinePreviewEndMs.Value
+                : region.EditedEndMs;
+
+            double left = (previewStartMs / durationMs) * canvasWidth;
+            double width = Math.Max(28, ((previewEndMs - previewStartMs) / durationMs) * canvasWidth);
+            width = Math.Min(width, canvasWidth - left);
+
+            var container = new Grid
+            {
+                Width = width,
+                Height = Math.Max(28, canvasHeight - 8),
+                Tag = region.Id,
+            };
+
+            var body = new Border
+            {
+                Tag = new ManualZoomTimelineInteraction(region.Id, ManualZoomTimelineDragMode.Move),
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(
+                    string.Equals(region.Id, _selectedManualZoomRegionId, StringComparison.Ordinal)
+                        ? Colors.Orange
+                        : Colors.SlateBlue),
+                BorderBrush = new SolidColorBrush(Colors.White),
+                BorderThickness = string.Equals(region.Id, _selectedManualZoomRegionId, StringComparison.Ordinal)
+                    ? new Thickness(2)
+                    : new Thickness(1),
+                Child = new TextBlock
+                {
+                    Text = $"{previewStartMs / 1000.0:F1}s - {previewEndMs / 1000.0:F1}s",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    FontSize = 10,
+                    Margin = new Thickness(10, 0, 10, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                },
+            };
+            body.PointerPressed += OnManualZoomTimelineInteractionPressed;
+
+            var leftHandle = new Border
+            {
+                Tag = new ManualZoomTimelineInteraction(region.Id, ManualZoomTimelineDragMode.ResizeStart),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(6, 0, 0, 6),
+            };
+            leftHandle.PointerPressed += OnManualZoomTimelineInteractionPressed;
+
+            var rightHandle = new Border
+            {
+                Tag = new ManualZoomTimelineInteraction(region.Id, ManualZoomTimelineDragMode.ResizeEnd),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(0, 6, 6, 0),
+            };
+            rightHandle.PointerPressed += OnManualZoomTimelineInteractionPressed;
+
+            container.Children.Add(body);
+            container.Children.Add(leftHandle);
+            container.Children.Add(rightHandle);
+
+            Canvas.SetLeft(container, left);
+            Canvas.SetTop(container, 4);
+            ManualZoomTimelineCanvas.Children.Add(container);
+        }
+    }
+
+    private void OnManualZoomTimelineInteractionPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_sessionData is null || sender is not FrameworkElement element || element.Tag is not ManualZoomTimelineInteraction interaction)
+            return;
+
+        ManualZoomRegion? region = _sessionData.ManualZoom.Regions
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, interaction.RegionId, StringComparison.Ordinal));
+        if (region is null)
+            return;
+
+        _selectedManualZoomRegionId = interaction.RegionId;
+        _manualZoomTimelineDragRegionId = interaction.RegionId;
+        _manualZoomTimelineDragMode = interaction.Mode;
+        _manualZoomTimelineDragStartPoint = e.GetCurrentPoint(ManualZoomTimelineCanvas).Position;
+        _manualZoomTimelineDragOriginalStartMs = region.EditedStartMs;
+        _manualZoomTimelineDragOriginalEndMs = region.EditedEndMs;
+        _manualZoomTimelinePreviewStartMs = region.EditedStartMs;
+        _manualZoomTimelinePreviewEndMs = region.EditedEndMs;
+        _isManualZoomTimelineDragging = true;
+        ManualZoomTimelineCanvas.CapturePointer(e.Pointer);
+        RefreshManualZoomUi();
+        e.Handled = true;
+    }
+
+    private ManualZoomRegion? GetSelectedManualZoomRegion()
+    {
+        if (_sessionData?.ManualZoom is null || _selectedManualZoomRegionId is null)
+            return null;
+
+        return _sessionData.ManualZoom.Regions
+            .FirstOrDefault(region => string.Equals(region.Id, _selectedManualZoomRegionId, StringComparison.Ordinal));
+    }
+
+    private void UpdateManualZoomOverlay()
+    {
+        if (IsCropPreviewEditModeActive())
+        {
+            ManualZoomOverlayCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ManualZoomRegion? selectedRegion = GetSelectedManualZoomRegion();
+        if (selectedRegion is null || _sessionData is null || PreviewImage.Visibility != Visibility.Visible)
+        {
+            ManualZoomOverlayCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (!TryGetManualZoomPreviewLayout(out ManualZoomPreviewLayout layout))
+        {
+            ManualZoomOverlayCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ManualZoomFrameRect overlayRect = _isManualZoomOverlayDragging && _manualZoomOverlayPreviewRect.HasValue
+            ? _manualZoomOverlayPreviewRect.Value
+            : new ManualZoomFrameRect(selectedRegion.Left, selectedRegion.Top, selectedRegion.Width, selectedRegion.Height);
+
+        double overlayLeft = layout.OffsetX + (overlayRect.Left * layout.Width);
+        double overlayTop = layout.OffsetY + (overlayRect.Top * layout.Height);
+        double overlayWidth = overlayRect.Width * layout.Width;
+        double overlayHeight = overlayRect.Height * layout.Height;
+
+        ManualZoomOverlayCanvas.Width = PreviewSurfaceGrid.ActualWidth;
+        ManualZoomOverlayCanvas.Height = PreviewSurfaceGrid.ActualHeight;
+        ManualZoomOverlayBorder.Width = overlayWidth;
+        ManualZoomOverlayBorder.Height = overlayHeight;
+        Canvas.SetLeft(ManualZoomOverlayBorder, overlayLeft);
+        Canvas.SetTop(ManualZoomOverlayBorder, overlayTop);
+        PositionManualZoomOverlayHandle(ManualZoomOverlayHandleTopLeft, overlayLeft, overlayTop);
+        PositionManualZoomOverlayHandle(ManualZoomOverlayHandleTopRight, overlayLeft + overlayWidth, overlayTop);
+        PositionManualZoomOverlayHandle(ManualZoomOverlayHandleBottomLeft, overlayLeft, overlayTop + overlayHeight);
+        PositionManualZoomOverlayHandle(ManualZoomOverlayHandleBottomRight, overlayLeft + overlayWidth, overlayTop + overlayHeight);
+        ManualZoomOverlayCanvas.Visibility = Visibility.Visible;
+    }
+
+    private void BeginManualZoomOverlayDrag(PointerRoutedEventArgs e, ManualZoomOverlayDragMode dragMode)
+    {
+        ManualZoomRegion? selectedRegion = GetSelectedManualZoomRegion();
+        if (selectedRegion is null)
+            return;
+
+        _manualZoomOverlayDragMode = dragMode;
+        _manualZoomOverlayDragStartPoint = e.GetCurrentPoint(ManualZoomOverlayCanvas).Position;
+        _manualZoomOverlayDragOriginalRect = new ManualZoomFrameRect(
+            selectedRegion.Left,
+            selectedRegion.Top,
+            selectedRegion.Width,
+            selectedRegion.Height);
+        _manualZoomOverlayPreviewRect = _manualZoomOverlayDragOriginalRect;
+        _isManualZoomOverlayDragging = true;
+        ManualZoomOverlayCanvas.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void EndManualZoomTimelineDrag()
+    {
+        _isManualZoomTimelineDragging = false;
+        _manualZoomTimelineDragRegionId = null;
+        _manualZoomTimelineDragMode = ManualZoomTimelineDragMode.None;
+        _manualZoomTimelinePreviewStartMs = null;
+        _manualZoomTimelinePreviewEndMs = null;
+        ManualZoomTimelineCanvas.ReleasePointerCaptures();
+        RenderManualZoomTimeline();
+    }
+
+    private void EndManualZoomOverlayDrag()
+    {
+        _isManualZoomOverlayDragging = false;
+        _manualZoomOverlayDragMode = ManualZoomOverlayDragMode.None;
+        _manualZoomOverlayPreviewRect = null;
+        _manualZoomOverlayDragOriginalRect = default;
+        ManualZoomOverlayCanvas.ReleasePointerCaptures();
+        UpdateManualZoomOverlay();
+    }
+
+    private bool TryGetManualZoomPreviewLayout(out ManualZoomPreviewLayout layout)
+    {
+        layout = default;
+        if (_sessionData is null)
+            return false;
+
+        double hostWidth = PreviewSurfaceGrid.ActualWidth;
+        double hostHeight = PreviewSurfaceGrid.ActualHeight;
+        if (hostWidth <= 1 || hostHeight <= 1 || _sessionData.Metadata.Width <= 0 || _sessionData.Metadata.Height <= 0)
+            return false;
+
+        double scale = Math.Min(hostWidth / _sessionData.Metadata.Width, hostHeight / _sessionData.Metadata.Height);
+        double renderedWidth = _sessionData.Metadata.Width * scale;
+        double renderedHeight = _sessionData.Metadata.Height * scale;
+        double offsetX = (hostWidth - renderedWidth) / 2.0;
+        double offsetY = (hostHeight - renderedHeight) / 2.0;
+        layout = new ManualZoomPreviewLayout(offsetX, offsetY, renderedWidth, renderedHeight);
+        return true;
+    }
+
+    private bool IsCropPreviewEditModeActive()
+        => CropToggle.IsOn && CropEditOverlayToggle.IsChecked != false;
+
+    private OutputRectF GetActiveCropRect()
+    {
+        CropRegionSettings settings = _currentSettings.CropRegion ?? new CropRegionSettings();
+        if (!settings.Enabled)
+            return new OutputRectF(0f, 0f, 1f, 1f);
+
+        return SourceViewportMapper.ResolveNormalizedViewport(settings);
+    }
+
+    private async Task CommitCropRectAsync(OutputRectF rect)
+    {
+        _isSyncingSettingsUi = true;
+        try
+        {
+            CropLeftBox.Value = Math.Round(rect.Left * 100.0, 2);
+            CropTopBox.Value = Math.Round(rect.Top * 100.0, 2);
+            CropWidthBox.Value = Math.Round(rect.Width * 100.0, 2);
+            CropHeightBox.Value = Math.Round(rect.Height * 100.0, 2);
+        }
+        finally
+        {
+            _isSyncingSettingsUi = false;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
+    private void UpdateCropPixelReadout()
+    {
+        if (_sessionData is null)
+        {
+            CropPixelReadoutText.Text = "Crop viewport: full frame";
+            return;
+        }
+
+        CropRegionSettings cropRegion = _currentSettings.CropRegion ?? new CropRegionSettings();
+        OutputRectF rect = SourceViewportMapper.ResolvePixelViewport(
+            _sessionData.Metadata.Width,
+            _sessionData.Metadata.Height,
+            cropRegion);
+
+        bool isFullFrame = !cropRegion.Enabled
+            || (cropRegion.Enabled && cropRegion.IsFullFrame());
+
+        CropPixelReadoutText.Text = isFullFrame
+            ? $"Crop viewport: full frame ({_sessionData.Metadata.Width} x {_sessionData.Metadata.Height}px)"
+            : $"Crop viewport: {MathF.Round(rect.Left)},{MathF.Round(rect.Top)} - {MathF.Round(rect.Right)},{MathF.Round(rect.Bottom)} ({MathF.Round(rect.Width)} x {MathF.Round(rect.Height)}px)";
+    }
+
+    private void UpdateCropOverlay()
+    {
+        if (!IsCropPreviewEditModeActive() || PreviewImage.Visibility != Visibility.Visible)
+        {
+            CropOverlayCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (!TryGetManualZoomPreviewLayout(out ManualZoomPreviewLayout layout))
+        {
+            CropOverlayCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        OutputRectF cropRect = _isCropOverlayDragging && _cropOverlayPreviewRect.HasValue
+            ? _cropOverlayPreviewRect.Value
+            : GetActiveCropRect();
+
+        double overlayLeft = layout.OffsetX + (cropRect.Left * layout.Width);
+        double overlayTop = layout.OffsetY + (cropRect.Top * layout.Height);
+        double overlayWidth = cropRect.Width * layout.Width;
+        double overlayHeight = cropRect.Height * layout.Height;
+
+        CropOverlayCanvas.Width = PreviewSurfaceGrid.ActualWidth;
+        CropOverlayCanvas.Height = PreviewSurfaceGrid.ActualHeight;
+        CropOverlayBorder.Width = overlayWidth;
+        CropOverlayBorder.Height = overlayHeight;
+        Canvas.SetLeft(CropOverlayBorder, overlayLeft);
+        Canvas.SetTop(CropOverlayBorder, overlayTop);
+        PositionManualZoomOverlayHandle(CropOverlayHandleTopLeft, overlayLeft, overlayTop);
+        PositionManualZoomOverlayHandle(CropOverlayHandleTopRight, overlayLeft + overlayWidth, overlayTop);
+        PositionManualZoomOverlayHandle(CropOverlayHandleBottomLeft, overlayLeft, overlayTop + overlayHeight);
+        PositionManualZoomOverlayHandle(CropOverlayHandleBottomRight, overlayLeft + overlayWidth, overlayTop + overlayHeight);
+        CropOverlayCanvas.Visibility = Visibility.Visible;
+    }
+
+    private void BeginCropOverlayDrag(PointerRoutedEventArgs e, CropOverlayDragMode dragMode)
+    {
+        _cropOverlayDragMode = dragMode;
+        _cropOverlayDragStartPoint = e.GetCurrentPoint(CropOverlayCanvas).Position;
+        _cropOverlayDragOriginalRect = GetActiveCropRect();
+        _cropOverlayPreviewRect = _cropOverlayDragOriginalRect;
+        _isCropOverlayDragging = true;
+        CropOverlayCanvas.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void EndCropOverlayDrag()
+    {
+        _isCropOverlayDragging = false;
+        _cropOverlayDragMode = CropOverlayDragMode.None;
+        _cropOverlayPreviewRect = null;
+        _cropOverlayDragOriginalRect = default;
+        CropOverlayCanvas.ReleasePointerCaptures();
+        UpdateCropOverlay();
+    }
+
+    private OutputRectF MoveCropOverlayRect(OutputRectF rect, double deltaX, double deltaY)
+    {
+        double width = rect.Width;
+        double height = rect.Height;
+        double left = Math.Clamp(rect.Left + deltaX, 0, 1 - width);
+        double top = Math.Clamp(rect.Top + deltaY, 0, 1 - height);
+        return new OutputRectF((float)left, (float)top, (float)(left + width), (float)(top + height));
+    }
+
+    private OutputRectF ResizeCropOverlayRect(OutputRectF rect, CropOverlayDragMode dragMode, double deltaX, double deltaY)
+    {
+        double left = rect.Left;
+        double top = rect.Top;
+        double right = rect.Right;
+        double bottom = rect.Bottom;
+
+        switch (dragMode)
+        {
+            case CropOverlayDragMode.ResizeTopLeft:
+                left += deltaX;
+                top += deltaY;
+                break;
+            case CropOverlayDragMode.ResizeTopRight:
+                right += deltaX;
+                top += deltaY;
+                break;
+            case CropOverlayDragMode.ResizeBottomLeft:
+                left += deltaX;
+                bottom += deltaY;
+                break;
+            case CropOverlayDragMode.ResizeBottomRight:
+                right += deltaX;
+                bottom += deltaY;
+                break;
+        }
+
+        return NormalizeCropRect(new OutputRectF((float)left, (float)top, (float)right, (float)bottom));
+    }
+
+    private OutputRectF NormalizeCropRect(OutputRectF rect)
+    {
+        const double minimumSize = 0.05;
+
+        double left = Math.Min(rect.Left, rect.Right);
+        double top = Math.Min(rect.Top, rect.Bottom);
+        double right = Math.Max(rect.Left, rect.Right);
+        double bottom = Math.Max(rect.Top, rect.Bottom);
+
+        left = Math.Clamp(left, 0, 1 - minimumSize);
+        top = Math.Clamp(top, 0, 1 - minimumSize);
+        right = Math.Clamp(right, left + minimumSize, 1);
+        bottom = Math.Clamp(bottom, top + minimumSize, 1);
+
+        return new OutputRectF((float)left, (float)top, (float)right, (float)bottom);
+    }
+
+    private static bool AreEquivalent(OutputRectF left, OutputRectF right)
+        => Math.Abs(left.Left - right.Left) < 0.0001f
+        && Math.Abs(left.Top - right.Top) < 0.0001f
+        && Math.Abs(left.Right - right.Right) < 0.0001f
+        && Math.Abs(left.Bottom - right.Bottom) < 0.0001f;
+
+    private void PositionManualZoomOverlayHandle(FrameworkElement handle, double centerX, double centerY)
+    {
+        Canvas.SetLeft(handle, centerX - (handle.Width / 2.0));
+        Canvas.SetTop(handle, centerY - (handle.Height / 2.0));
+    }
+
+    private ManualZoomFrameRect MoveManualZoomFrameRect(ManualZoomFrameRect rect, double deltaX, double deltaY)
+    {
+        double left = Math.Clamp(rect.Left + deltaX, 0, 1 - rect.Width);
+        double top = Math.Clamp(rect.Top + deltaY, 0, 1 - rect.Height);
+        return new ManualZoomFrameRect((float)left, (float)top, rect.Width, rect.Height);
+    }
+
+    private ManualZoomFrameRect ResizeManualZoomFrameRect(ManualZoomFrameRect rect, ManualZoomOverlayDragMode dragMode, double deltaX, double deltaY)
+    {
+        double left = rect.Left;
+        double top = rect.Top;
+        double right = rect.Left + rect.Width;
+        double bottom = rect.Top + rect.Height;
+
+        double anchorX;
+        double anchorY;
+        double movingX;
+        double movingY;
+        int xDirection;
+        int yDirection;
+
+        switch (dragMode)
+        {
+            case ManualZoomOverlayDragMode.ResizeTopLeft:
+                anchorX = right;
+                anchorY = bottom;
+                movingX = left + deltaX;
+                movingY = top + deltaY;
+                xDirection = -1;
+                yDirection = -1;
+                break;
+            case ManualZoomOverlayDragMode.ResizeTopRight:
+                anchorX = left;
+                anchorY = bottom;
+                movingX = right + deltaX;
+                movingY = top + deltaY;
+                xDirection = 1;
+                yDirection = -1;
+                break;
+            case ManualZoomOverlayDragMode.ResizeBottomLeft:
+                anchorX = right;
+                anchorY = top;
+                movingX = left + deltaX;
+                movingY = bottom + deltaY;
+                xDirection = -1;
+                yDirection = 1;
+                break;
+            case ManualZoomOverlayDragMode.ResizeBottomRight:
+                anchorX = left;
+                anchorY = top;
+                movingX = right + deltaX;
+                movingY = bottom + deltaY;
+                xDirection = 1;
+                yDirection = 1;
+                break;
+            default:
+                return rect;
+        }
+
+        const double minimumFrameWidth = 0.12;
+        double aspectRatio = GetManualZoomSourceAspectRatio();
+        double rawWidth = Math.Max(minimumFrameWidth, Math.Abs(movingX - anchorX));
+        double rawHeight = Math.Max(minimumFrameWidth / aspectRatio, Math.Abs(movingY - anchorY));
+        double width = rawWidth;
+        double height = width / aspectRatio;
+        if (height > rawHeight)
+        {
+            height = rawHeight;
+            width = height * aspectRatio;
+        }
+
+        double maxWidth = xDirection < 0 ? anchorX : 1 - anchorX;
+        double maxHeight = yDirection < 0 ? anchorY : 1 - anchorY;
+        double scale = Math.Min(
+            1,
+            Math.Min(
+                maxWidth / Math.Max(width, 0.0001),
+                maxHeight / Math.Max(height, 0.0001)));
+        width *= scale;
+        height *= scale;
+
+        width = Math.Max(minimumFrameWidth, width);
+        height = Math.Max(minimumFrameWidth / aspectRatio, height);
+
+        double newLeft = xDirection < 0 ? anchorX - width : anchorX;
+        double newTop = yDirection < 0 ? anchorY - height : anchorY;
+        return NormalizeManualZoomFrameRect(new ManualZoomFrameRect((float)newLeft, (float)newTop, (float)width, (float)height));
+    }
+
+    private ManualZoomFrameRect NormalizeManualZoomFrameRect(ManualZoomFrameRect rect)
+    {
+        double aspectRatio = GetManualZoomSourceAspectRatio();
+        const double minimumFrameWidth = 0.12;
+        double width = Math.Clamp(rect.Width, minimumFrameWidth, 1);
+        double height = Math.Clamp(width / aspectRatio, minimumFrameWidth / aspectRatio, 1);
+
+        if (height > 1)
+        {
+            height = 1;
+            width = Math.Clamp(height * aspectRatio, minimumFrameWidth, 1);
+        }
+
+        if (width > 1)
+        {
+            width = 1;
+            height = Math.Clamp(width / aspectRatio, minimumFrameWidth / aspectRatio, 1);
+        }
+
+        double left = Math.Clamp(rect.Left, 0, 1 - width);
+        double top = Math.Clamp(rect.Top, 0, 1 - height);
+        return new ManualZoomFrameRect((float)left, (float)top, (float)width, (float)height);
+    }
+
+    private double GetManualZoomSourceAspectRatio()
+    {
+        if (_sessionData is null || _sessionData.Metadata.Width <= 0 || _sessionData.Metadata.Height <= 0)
+            return 16.0 / 9.0;
+
+        return _sessionData.Metadata.Width / (double)_sessionData.Metadata.Height;
+    }
+
+    private static bool AreEquivalent(ManualZoomFrameRect left, ManualZoomFrameRect right)
+        => Math.Abs(left.Left - right.Left) < 0.0001
+        && Math.Abs(left.Top - right.Top) < 0.0001
+        && Math.Abs(left.Width - right.Width) < 0.0001
+        && Math.Abs(left.Height - right.Height) < 0.0001;
 
     private void ApplySelectedPlatformPreset()
     {
@@ -1021,6 +2219,7 @@ public sealed partial class ExportWindow : Window
         PaddingValueText.Text = $"{(int)PaddingSlider.Value} px";
         CornerValueText.Text = $"{(int)CornerRadiusSlider.Value} px";
         ZoomValueText.Text = $"{ZoomLevelSlider.Value:F1}x";
+        CropControlsPanel.Visibility = CropToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         FocusRegionLeftValueText.Text = $"{FocusRegionLeftSlider.Value:F0}%";
         FocusRegionTopValueText.Text = $"{FocusRegionTopSlider.Value:F0}%";
         FocusRegionWidthValueText.Text = $"{FocusRegionWidthSlider.Value:F0}%";
@@ -1053,6 +2252,8 @@ public sealed partial class ExportWindow : Window
             && ((SystemAudioToggle.IsEnabled && SystemAudioToggle.IsOn)
             || (MicrophoneAudioToggle.IsEnabled && MicrophoneAudioToggle.IsOn));
 
+        UpdateCropPixelReadout();
+        UpdateCropOverlay();
         UpdateOutputSummary();
         UpdateReusablePresetUiState();
     }
@@ -1264,8 +2465,47 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private void NormalizeCropControls()
+    {
+        double left = SanitizeNumberBoxValue(CropLeftBox.Value, 0.0, CropLeftBox.Minimum, CropLeftBox.Maximum);
+        double top = SanitizeNumberBoxValue(CropTopBox.Value, 0.0, CropTopBox.Minimum, CropTopBox.Maximum);
+        double width = SanitizeNumberBoxValue(CropWidthBox.Value, 100.0, CropWidthBox.Minimum, CropWidthBox.Maximum);
+        double height = SanitizeNumberBoxValue(CropHeightBox.Value, 100.0, CropHeightBox.Minimum, CropHeightBox.Maximum);
+
+        width = Math.Min(width, 100.0 - left);
+        height = Math.Min(height, 100.0 - top);
+        width = Math.Max(width, CropWidthBox.Minimum);
+        height = Math.Max(height, CropHeightBox.Minimum);
+        left = Math.Min(left, 100.0 - width);
+        top = Math.Min(top, 100.0 - height);
+
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            CropLeftBox.Value = left;
+            CropTopBox.Value = top;
+            CropWidthBox.Value = width;
+            CropHeightBox.Value = height;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+    }
+
+    private static double SanitizeNumberBoxValue(double value, double fallback, double minimum, double maximum)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            value = fallback;
+
+        return Math.Clamp(value, minimum, maximum);
+    }
+
     private bool ShouldRefreshPreviewForSettingChange(object sender)
-        => ReferenceEquals(sender, FocusRegionToggle)
+        => ReferenceEquals(sender, CropToggle)
+        || ReferenceEquals(sender, CropEditOverlayToggle)
+        || ReferenceEquals(sender, FocusRegionToggle)
         || ReferenceEquals(sender, FocusRegionLeftSlider)
         || ReferenceEquals(sender, FocusRegionTopSlider)
         || ReferenceEquals(sender, FocusRegionWidthSlider)

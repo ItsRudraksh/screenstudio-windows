@@ -37,15 +37,11 @@ public static class FocusRegionResolver
             right * sourceWidth,
             bottom * sourceHeight);
 
-        var screenRect = layoutPlan.ScreenRect;
-        var canvasRect = new OutputRectF(
-            screenRect.Left + (left * screenRect.Width),
-            screenRect.Top + (top * screenRect.Height),
-            screenRect.Left + (right * screenRect.Width),
-            screenRect.Top + (bottom * screenRect.Height));
+        if (!SourceViewportMapper.TryProjectSourceRectToCanvas(sourceRect, layoutPlan, out OutputRectF canvasRect))
+            return null;
 
         return new FocusRegionResolvedRegion(
-            sourceRect,
+            SourceViewportMapper.ClampRectToViewport(sourceRect, layoutPlan.SourceViewportRect),
             canvasRect,
             Math.Clamp(settings.OutsideDimOpacity, 0f, 1f));
     }

@@ -87,7 +87,11 @@ public sealed class ContentMaskResolverTests
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
-            1f);
+            1f,
+            100,
+            100,
+            new OutputRectF(0, 0, 100, 100),
+            new OutputRectF(0, 0, 1, 1));
 
         var resolved = ContentMaskResolver.Resolve(100, 100, layoutPlan, settings);
 
@@ -109,8 +113,51 @@ public sealed class ContentMaskResolverTests
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
             new OutputRectF(20, 20, 180, 180),
-            1f);
+            1f,
+            100,
+            100,
+            new OutputRectF(0, 0, 100, 100),
+            new OutputRectF(0, 0, 1, 1));
 
         Assert.Null(ContentMaskResolver.Resolve(100, 100, layoutPlan, new ContentMaskSettings()));
+    }
+
+    [Fact]
+    public void Resolve_CropViewport_IntersectsMaskBeforeCanvasProjection()
+    {
+        var settings = new ExportSettings
+        {
+            Padding = 40,
+            OutputLayoutPreset = OutputLayoutPreset.SourceDefault,
+            CropRegion = new CropRegionSettings
+            {
+                Enabled = true,
+                Left = 0.2f,
+                Top = 0.1f,
+                Width = 0.5f,
+                Height = 0.6f,
+            },
+            ContentMask = new ContentMaskSettings
+            {
+                Enabled = true,
+                Left = 0.1f,
+                Top = 0.2f,
+                Width = 0.4f,
+                Height = 0.4f,
+                Opacity = 0.9f,
+            },
+        };
+
+        var layoutPlan = OutputLayoutResolver.Resolve(200, 100, settings);
+        var resolved = ContentMaskResolver.Resolve(200, 100, layoutPlan, settings.ContentMask);
+
+        Assert.NotNull(resolved);
+        Assert.Equal(40f, resolved!.SourceRect.Left);
+        Assert.Equal(20f, resolved.SourceRect.Top);
+        Assert.Equal(100f, resolved.SourceRect.Right);
+        Assert.InRange(resolved.SourceRect.Bottom, 59.999f, 60.001f);
+        Assert.Equal(layoutPlan.ScreenRect.Left, resolved.CanvasRect.Left);
+        Assert.True(resolved.CanvasRect.Right > resolved.CanvasRect.Left);
+        Assert.Equal(0.9f, resolved.Opacity);
     }
 }

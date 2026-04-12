@@ -73,8 +73,10 @@ public sealed class PreviewPlaybackSession : IDisposable
         _cursorPresentation = new CursorPresentationResolver(session.CursorEvents, _smoother, _settings);
         _zoomer = new ZoomKeyframeGenerator(
             session.ClickEvents,
+            session.ManualZoom,
             _settings,
             _smoother,
+            _timelineMapper,
             _metadata.Width,
             _metadata.Height);
 
@@ -144,7 +146,7 @@ public sealed class PreviewPlaybackSession : IDisposable
         }
 
         var cursorState = _cursorPresentation.Resolve(sourceSessionMs);
-        var zoomState = _zoomer.GetZoomState(sourceSessionMs);
+        var zoomState = _zoomer.GetZoomState(clampedEditedMs);
         var activeClicks = PreviewFrameRenderer.GetActiveClickIndicators(
             _session.ClickEvents,
             sourceSessionMs,

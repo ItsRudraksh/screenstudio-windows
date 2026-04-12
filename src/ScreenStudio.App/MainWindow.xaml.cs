@@ -27,6 +27,8 @@ public sealed partial class MainWindow : Window
     private DispatcherTimer? _statusTimer;
     private string _lastOutputDir = string.Empty;
     private IReadOnlyList<CameraDeviceInfo>? _availableCameras;
+    private GraphicsCaptureItem? _selectedCaptureItem;
+    private string? _initializedWebcamDeviceId;
 
     // UI thread dispatcher (used from non-UI threads to update controls)
     private readonly DispatcherQueue _dispatcher;
@@ -61,16 +63,8 @@ public sealed partial class MainWindow : Window
             GraphicsCaptureItem? item = await picker.PickSingleItemAsync();
             if (item is null) return;   // user cancelled
 
-            // Dispose any previous session
-            _session?.Dispose();
-            _session = new RecordingSession();
-            _session.PreviewFrameReady += OnPreviewFrameReady;
-
-            await _session.InitializeAsync(
-                item,
-                targetFps:      60,
-                bitrateMbps:    20,
-                webcamDeviceId: GetSelectedCameraId());
+            _selectedCaptureItem = item;
+            await InitializeRecordingSessionAsync(item);
 
             // Enable record button
             RecordToggle.IsEnabled = true;
@@ -98,6 +92,12 @@ public sealed partial class MainWindow : Window
 
     private async void OnRecordStart(object sender, RoutedEventArgs e)
     {
+        if (_selectedCaptureItem is not null
+            && !string.Equals(GetSelectedCameraId(), _initializedWebcamDeviceId, StringComparison.Ordinal))
+        {
+            await InitializeRecordingSessionAsync(_selectedCaptureItem);
+        }
+
         if (_session is null) return;
 
         // Disable controls during async startup (webcam pipeline warm-up takes ~50–200ms)
@@ -200,7 +200,8 @@ public sealed partial class MainWindow : Window
 
     private void OnCameraSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        // Selection visual feedback — no action needed until recording starts
+        if (WebcamToggle.IsOn && CameraCombo.SelectedItem is CameraDeviceInfo info)
+            WebcamStatusText.Text = $"Selected: {info.FriendlyName}";
     }
 
     /// <summary>Returns the selected camera device ID, or null if webcam is disabled.</summary>
@@ -210,6 +211,22 @@ public sealed partial class MainWindow : Window
         if (CameraCombo.SelectedItem is CameraDeviceInfo info)
             return info.DeviceId;
         return null;
+    }
+
+    private async Task InitializeRecordingSessionAsync(GraphicsCaptureItem item)
+    {
+        _session?.Dispose();
+        _session = new RecordingSession();
+        _session.PreviewFrameReady += OnPreviewFrameReady;
+
+        string? webcamDeviceId = GetSelectedCameraId();
+        await _session.InitializeAsync(
+            item,
+            targetFps: 60,
+            bitrateMbps: 20,
+            webcamDeviceId: webcamDeviceId);
+
+        _initializedWebcamDeviceId = webcamDeviceId;
     }
 
     // ── Open output folder ────────────────────────────────────────────────────

@@ -45,7 +45,13 @@ public sealed class ExportPipeline
         var smoother = new CursorSmoother(session.CursorEvents, settings.CursorSmoothingTension);
         var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
         var zoomer = new ZoomKeyframeGenerator(
-            session.ClickEvents, settings, smoother, meta.Width, meta.Height);
+            session.ClickEvents,
+            session.ManualZoom,
+            settings,
+            smoother,
+            timelineMapper,
+            meta.Width,
+            meta.Height);
 
         // 3. Determine output parameters
         var renderPlan = ExportRenderPlanResolver.Resolve(settings, meta.TargetFps, meta.Width, meta.Height);
@@ -144,7 +150,7 @@ public sealed class ExportPipeline
 
             // Look up post-processing state at this frame's timestamp
             var cursorState = cursorPresentation.Resolve(sourceSessionMs);
-            var zoomState = zoomer.GetZoomState(sourceSessionMs);
+            var zoomState = zoomer.GetZoomState(editedMs);
             var activeClicks = GetActiveClickIndicators(
                 session.ClickEvents, sourceSessionMs, settings);
             string? keyboardHud = GetActiveKeyboardHud(

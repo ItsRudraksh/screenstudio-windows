@@ -27,6 +27,8 @@ public class OutputLayoutResolverTests
         Assert.Equal(2000f, plan.ScreenRect.Right);
         Assert.Equal(1160f, plan.ScreenRect.Bottom);
         Assert.Equal(1f, plan.ScreenScale);
+        Assert.Equal(new OutputRectF(0, 0, 1920, 1080), plan.SourceViewportRect);
+        Assert.Equal(new OutputRectF(0, 0, 1, 1), plan.SourceViewportNormalizedRect);
     }
 
     [Fact]
@@ -67,5 +69,61 @@ public class OutputLayoutResolverTests
 
         Assert.Equal(720, plan.CanvasWidth);
         Assert.Equal(1280, plan.CanvasHeight);
+    }
+
+    [Fact]
+    public void Resolve_SourceDefaultCrop_FitsUsingViewportAspectRatio()
+    {
+        var settings = new ExportSettings
+        {
+            Padding = 80,
+            OutputLayoutPreset = OutputLayoutPreset.SourceDefault,
+            CropRegion = new CropRegionSettings
+            {
+                Enabled = true,
+                Left = 0.25f,
+                Top = 0.1f,
+                Width = 0.5f,
+                Height = 0.5f,
+            },
+        };
+
+        var plan = OutputLayoutResolver.Resolve(1920, 1080, settings);
+
+        Assert.Equal(1120, plan.CanvasWidth);
+        Assert.Equal(700, plan.CanvasHeight);
+        Assert.Equal(new OutputRectF(480f, 108f, 1440f, 648f), plan.SourceViewportRect);
+        Assert.Equal(new OutputRectF(0.25f, 0.1f, 0.75f, 0.6f), plan.SourceViewportNormalizedRect);
+        Assert.Equal(1f, plan.ScreenScale, 3);
+    }
+
+    [Fact]
+    public void Resolve_VerticalLayoutWithCrop_UsesViewportForScreenScaleAndSafeAreas()
+    {
+        var settings = new ExportSettings
+        {
+            Padding = 80,
+            OutputLayoutPreset = OutputLayoutPreset.Vertical9x16,
+            OutputWidth = 1080,
+            OutputHeight = 1920,
+            CropRegion = new CropRegionSettings
+            {
+                Enabled = true,
+                Left = 0.25f,
+                Top = 0f,
+                Width = 0.5f,
+                Height = 1f,
+            },
+        };
+
+        var plan = OutputLayoutResolver.Resolve(1920, 1080, settings);
+
+        Assert.Equal(960f, plan.SourceViewportRect.Width);
+        Assert.Equal(1080f, plan.SourceViewportRect.Height);
+        Assert.True(plan.ScreenRect.Width <= plan.CanvasWidth);
+        Assert.True(plan.ScreenRect.Height < plan.CanvasHeight);
+        Assert.True(plan.ScreenScale > 0f);
+        Assert.True(plan.WebcamSafeRect.Top >= plan.ScreenRect.Bottom);
+        Assert.True(plan.KeyboardHudSafeRect.Top >= plan.ScreenRect.Bottom);
     }
 }

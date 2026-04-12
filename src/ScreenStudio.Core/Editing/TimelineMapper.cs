@@ -69,4 +69,32 @@ public sealed class TimelineMapper
 
         return EditedDurationMs;
     }
+
+    public bool TryMapSourceToEdited(double sourceMs, out double editedMs)
+    {
+        if (Timeline.Segments.Count == 0)
+            throw new InvalidOperationException("Timeline has no segments.");
+
+        foreach (var segment in Timeline.Segments)
+        {
+            bool inSegment = sourceMs >= segment.SourceStartMs - Epsilon
+                && sourceMs < segment.SourceEndMs - Epsilon;
+            if (!inSegment)
+                continue;
+
+            editedMs = segment.EditedStartMs
+                + (sourceMs - segment.SourceStartMs) / segment.SpeedFactor;
+            return true;
+        }
+
+        var last = Timeline.Segments[^1];
+        if (Math.Abs(sourceMs - last.SourceEndMs) <= Epsilon)
+        {
+            editedMs = EditedDurationMs;
+            return true;
+        }
+
+        editedMs = 0;
+        return false;
+    }
 }

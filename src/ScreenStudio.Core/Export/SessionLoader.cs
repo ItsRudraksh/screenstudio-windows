@@ -15,6 +15,7 @@ public sealed class RecordingSessionData
     public required string? WebcamVideoPath { get; init; }
     public required SessionMetadata Metadata { get; init; }
     public required TimelineEditDocument TimelineEdits { get; set; }
+    public required ManualZoomDocument ManualZoom { get; set; }
     public required CursorPoint[] CursorEvents { get; init; }
     public required ClickEventData[] ClickEvents { get; init; }
     public required KeyboardEventData[] KeyboardEvents { get; init; }
@@ -66,6 +67,8 @@ public static class SessionLoader
         string? micAudioPath    = TryGetFile(sessionDir, "mic_audio.wav");
         string? webcamVideoPath = TryGetFile(sessionDir, "webcam.mp4");
         TimelineEditDocument timelineEdits = TimelineEditDocument.LoadOrDefault(sessionDir, metadata.DurationMs);
+        double editedDurationMs = TimelineValidator.Compile(timelineEdits).EditedDurationMs;
+        ManualZoomDocument manualZoom = ManualZoomDocument.LoadOrDefault(sessionDir, metadata.DurationMs, editedDurationMs);
 
         // Load cursor events
         CursorPoint[] cursorEvents = LoadCursorEvents(sessionDir);
@@ -85,6 +88,7 @@ public static class SessionLoader
             WebcamVideoPath = webcamVideoPath,
             Metadata        = metadata,
             TimelineEdits = timelineEdits,
+            ManualZoom = manualZoom,
             CursorEvents = cursorEvents,
             ClickEvents = clickEvents,
             KeyboardEvents = keyboardEvents,

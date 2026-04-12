@@ -39,9 +39,16 @@ public static class PreviewFrameRenderer
 
         var smoother = new CursorSmoother(session.CursorEvents, settings.CursorSmoothingTension);
         var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
-        var zoomer = new ZoomKeyframeGenerator(session.ClickEvents, settings, smoother, meta.Width, meta.Height);
+        var zoomer = new ZoomKeyframeGenerator(
+            session.ClickEvents,
+            session.ManualZoom,
+            settings,
+            smoother,
+            mapper,
+            meta.Width,
+            meta.Height);
         var cursorState = cursorPresentation.Resolve(sourceSessionMs);
-        var zoomState = zoomer.GetZoomState(sourceSessionMs);
+        var zoomState = zoomer.GetZoomState(clampedEditedMs);
         var activeClicks = GetActiveClickIndicators(session.ClickEvents, sourceSessionMs, settings);
         string? keyboardHud = GetActiveKeyboardHud(session.KeyboardEvents, sourceSessionMs, settings);
 
