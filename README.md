@@ -290,13 +290,14 @@ dotnet build src\ScreenStudio.Core\ScreenStudio.Core.csproj -c Debug --nologo
 ### App Build
 
 ```powershell
-dotnet build src\ScreenStudio.App\ScreenStudio.App.csproj -c Debug --nologo
+.\build-app.ps1
 ```
 
 Important note:
 
-- The repository explicitly documents that the plain `dotnet` CLI path does not successfully complete the WinUI app build in this environment.
-- Real app verification is performed through Visual Studio.
+- The repository uses [build-app.ps1](C:\Coding\screenstudio-windows\build-app.ps1) as the canonical app-build path.
+- The script uses the Visual Studio MSBuild toolchain so app verification does not depend on the old plain-`dotnet` PRI-failure path.
+- Visual Studio/manual runtime verification is still important for validating actual WinUI interaction behavior.
 
 ### Test Suite
 
@@ -306,14 +307,12 @@ dotnet test tests\ScreenStudio.Core.Tests\ScreenStudio.Core.Tests.csproj -v mini
 
 ### Latest Verified Baseline
 
-As reflected by the current context and Phase 6 completion state:
+As reflected by the current context and Phase 7 completion state:
 
 - Core build passes.
-- Test suite passes with 95 tests on `net9.0-windows10.0.19041.0`.
-- Test suite passes with 95 tests on `net10.0-windows10.0.19041.0`.
-- App CLI build remains blocked by the known Windows App SDK PRI tooling issue:
-  - `MSB4062`
-  - `Microsoft.Build.Packaging.Pri.Tasks.ExpandPriContent`
+- App build verification is expected to run through `.\build-app.ps1`.
+- Test suite passes with `252/252` tests on `net9.0-windows10.0.19041.0`.
+- Test suite passes with `252/252` tests on `net10.0-windows10.0.19041.0`.
 
 ## Dependencies
 
@@ -351,8 +350,8 @@ The app project also bundles `Assets\ffmpeg\ffmpeg.exe` into output.
 
 ## Known Limitations
 
-- The WinUI app is not reliably verifiable through plain `dotnet build` in the current environment because of the Windows App SDK PRI tooling issue.
-- Visual Studio remains the meaningful verification path for the desktop app shell.
+- Plain `dotnet build src\ScreenStudio.App\ScreenStudio.App.csproj` should not be treated as the repository's canonical app verification path; use `.\build-app.ps1` instead.
+- Visual Studio/manual runtime checks remain the meaningful acceptance path for the desktop app shell and interactive WinUI behavior.
 - The current editing model is intentionally segment-based and non-destructive, not a full multi-track NLE.
 - Motion blur is implemented as a zoom-driven Gaussian blur, not a directional motion-vector blur.
 - Cursor presentation is metadata-reconstructed rather than pixel-captured from WGC.
