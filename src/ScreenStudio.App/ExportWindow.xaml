@@ -143,6 +143,160 @@
                                    FontSize="12" />
                     </StackPanel>
 
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Focus Region"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Highlight a static region" />
+                            <ToggleSwitch x:Name="FocusRegionToggle"
+                                          IsOn="False"
+                                          Toggled="OnSettingChanged" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="FocusRegionControlsPanel" Spacing="8" Visibility="Collapsed">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Left" />
+                                <Slider x:Name="FocusRegionLeftSlider"
+                                        Minimum="0" Maximum="95" Value="20"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="FocusRegionLeftValueText"
+                                           Text="20%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Top" />
+                                <Slider x:Name="FocusRegionTopSlider"
+                                        Minimum="0" Maximum="95" Value="20"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="FocusRegionTopValueText"
+                                           Text="20%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Width" />
+                                <Slider x:Name="FocusRegionWidthSlider"
+                                        Minimum="5" Maximum="100" Value="60"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="FocusRegionWidthValueText"
+                                           Text="60%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Height" />
+                                <Slider x:Name="FocusRegionHeightSlider"
+                                        Minimum="5" Maximum="100" Value="60"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="FocusRegionHeightValueText"
+                                           Text="60%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Outside Dim" />
+                                <Slider x:Name="FocusRegionDimSlider"
+                                        Minimum="0" Maximum="100" Value="50"
+                                        StepFrequency="5"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="FocusRegionDimValueText"
+                                           Text="50%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <Button Content="Reset Focus Region"
+                                    Click="OnResetFocusRegionClick" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Content Mask"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Hide a static region" />
+                            <ToggleSwitch x:Name="ContentMaskToggle"
+                                          IsOn="False"
+                                          Toggled="OnSettingChanged" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="ContentMaskControlsPanel" Spacing="8" Visibility="Collapsed">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Left" />
+                                <Slider x:Name="ContentMaskLeftSlider"
+                                        Minimum="0" Maximum="95" Value="20"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="ContentMaskLeftValueText"
+                                           Text="20%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Top" />
+                                <Slider x:Name="ContentMaskTopSlider"
+                                        Minimum="0" Maximum="95" Value="20"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="ContentMaskTopValueText"
+                                           Text="20%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Width" />
+                                <Slider x:Name="ContentMaskWidthSlider"
+                                        Minimum="5" Maximum="100" Value="60"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="ContentMaskWidthValueText"
+                                           Text="60%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Height" />
+                                <Slider x:Name="ContentMaskHeightSlider"
+                                        Minimum="5" Maximum="100" Value="60"
+                                        StepFrequency="1"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="ContentMaskHeightValueText"
+                                           Text="60%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Opacity" />
+                                <Slider x:Name="ContentMaskOpacitySlider"
+                                        Minimum="0" Maximum="100" Value="100"
+                                        StepFrequency="5"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="ContentMaskOpacityValueText"
+                                           Text="100%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+
+                            <Button Content="Reset Content Mask"
+                                    Click="OnResetContentMaskClick" />
+                        </StackPanel>
+                    </StackPanel>
+
                     <!-- Click Indicators -->
                     <StackPanel Spacing="6">
                         <TextBlock Text="Click Indicators" />

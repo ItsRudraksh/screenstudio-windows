@@ -50,6 +50,18 @@ public sealed class ExportPresetStoreTests
         Assert.Equal(settings.ZoomLevel, loaded.Settings.ZoomLevel);
         Assert.Equal(settings.SystemAudioGain, loaded.Settings.SystemAudioGain);
         Assert.Equal(settings.OutputBitrateMbps, loaded.Settings.OutputBitrateMbps);
+        Assert.Equal(settings.FocusRegion.Enabled, loaded.Settings.FocusRegion.Enabled);
+        Assert.Equal(settings.FocusRegion.Left, loaded.Settings.FocusRegion.Left);
+        Assert.Equal(settings.FocusRegion.Top, loaded.Settings.FocusRegion.Top);
+        Assert.Equal(settings.FocusRegion.Width, loaded.Settings.FocusRegion.Width);
+        Assert.Equal(settings.FocusRegion.Height, loaded.Settings.FocusRegion.Height);
+        Assert.Equal(settings.FocusRegion.OutsideDimOpacity, loaded.Settings.FocusRegion.OutsideDimOpacity);
+        Assert.Equal(settings.ContentMask.Enabled, loaded.Settings.ContentMask.Enabled);
+        Assert.Equal(settings.ContentMask.Left, loaded.Settings.ContentMask.Left);
+        Assert.Equal(settings.ContentMask.Top, loaded.Settings.ContentMask.Top);
+        Assert.Equal(settings.ContentMask.Width, loaded.Settings.ContentMask.Width);
+        Assert.Equal(settings.ContentMask.Height, loaded.Settings.ContentMask.Height);
+        Assert.Equal(settings.ContentMask.Opacity, loaded.Settings.ContentMask.Opacity);
     }
 
     [Fact]
@@ -223,6 +235,24 @@ public sealed class ExportPresetStoreTests
         OutputFps = 60,
         OutputBitrateMbps = 20,
         OutputFormat = ExportFormat.Mp4,
+        FocusRegion = new FocusRegionSettings
+        {
+            Enabled = true,
+            Left = 0.18f,
+            Top = 0.22f,
+            Width = 0.52f,
+            Height = 0.44f,
+            OutsideDimOpacity = 0.55f,
+        },
+        ContentMask = new ContentMaskSettings
+        {
+            Enabled = true,
+            Left = 0.58f,
+            Top = 0.12f,
+            Width = 0.22f,
+            Height = 0.28f,
+            Opacity = 1f,
+        },
         Gif = new GifExportSettings
         {
             Fps = 12,

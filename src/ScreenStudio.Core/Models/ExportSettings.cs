@@ -5,6 +5,8 @@ public sealed class ExportSettings
     public ExportSettings()
     {
         Gif = new GifExportSettings();
+        FocusRegion = new FocusRegionSettings();
+        ContentMask = new ContentMaskSettings();
     }
 
     // ── Background ──
@@ -35,6 +37,8 @@ public sealed class ExportSettings
     public float ZoomLevel { get; set; } = 1.5f;                      // 1.5× = 50% closer
     public int ZoomHoldDurationMs { get; set; } = 800;
     public int ZoomTransitionDurationMs { get; set; } = 400;
+    public FocusRegionSettings FocusRegion { get; set; }
+    public ContentMaskSettings ContentMask { get; set; }
 
     // ── Motion blur (Phase 3) ──
     public bool MotionBlurEnabled { get; set; } = false;
@@ -105,6 +109,8 @@ public sealed class ExportSettings
         ZoomLevel = ZoomLevel,
         ZoomHoldDurationMs = ZoomHoldDurationMs,
         ZoomTransitionDurationMs = ZoomTransitionDurationMs,
+        FocusRegion = FocusRegion?.Clone() ?? new FocusRegionSettings(),
+        ContentMask = ContentMask?.Clone() ?? new ContentMaskSettings(),
         MotionBlurEnabled = MotionBlurEnabled,
         MotionBlurIntensity = MotionBlurIntensity,
         MotionBlurThreshold = MotionBlurThreshold,

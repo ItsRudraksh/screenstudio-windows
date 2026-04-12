@@ -84,6 +84,9 @@ public sealed partial class ExportWindow : Window
         MaybeResetPlatformPreset(sender);
         CaptureSettingsFromControls(trackPresetDirty: true);
         RefreshDisplayState();
+
+        if (ShouldRefreshPreviewForSettingChange(sender))
+            _ = GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
     }
 
     private void OnPlatformPresetChanged(object sender, SelectionChangedEventArgs e)
@@ -145,6 +148,56 @@ public sealed partial class ExportWindow : Window
             SelectionStartBox.Value = ClampSeconds(SelectionStartBox.Value, durationSeconds);
         else
             SelectionEndBox.Value = ClampSeconds(SelectionEndBox.Value, durationSeconds);
+    }
+
+    private async void OnResetFocusRegionClick(object sender, RoutedEventArgs e)
+    {
+        if (!_ready)
+            return;
+
+        _isSyncingSettingsUi = true;
+        try
+        {
+            FocusRegionToggle.IsOn = false;
+            FocusRegionLeftSlider.Value = 20;
+            FocusRegionTopSlider.Value = 20;
+            FocusRegionWidthSlider.Value = 60;
+            FocusRegionHeightSlider.Value = 60;
+            FocusRegionDimSlider.Value = 50;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = false;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
+    }
+
+    private async void OnResetContentMaskClick(object sender, RoutedEventArgs e)
+    {
+        if (!_ready)
+            return;
+
+        _isSyncingSettingsUi = true;
+        try
+        {
+            ContentMaskToggle.IsOn = false;
+            ContentMaskLeftSlider.Value = 20;
+            ContentMaskTopSlider.Value = 20;
+            ContentMaskWidthSlider.Value = 60;
+            ContentMaskHeightSlider.Value = 60;
+            ContentMaskOpacitySlider.Value = 100;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = false;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        await GeneratePreviewAsync(PlayheadSlider.Value * 1000.0);
     }
 
     private async void OnPreviewHereClick(object sender, RoutedEventArgs e)
@@ -431,10 +484,27 @@ public sealed partial class ExportWindow : Window
 
     private void CaptureSettingsFromControls(bool trackPresetDirty)
     {
+        NormalizeFocusRegionControls();
+        NormalizeContentMaskControls();
+
         _currentSettings.Padding = (int)PaddingSlider.Value;
         _currentSettings.CornerRadius = (float)CornerRadiusSlider.Value;
         _currentSettings.ZoomEnabled = ZoomToggle.IsOn;
         _currentSettings.ZoomLevel = (float)ZoomLevelSlider.Value;
+        _currentSettings.FocusRegion ??= new FocusRegionSettings();
+        _currentSettings.FocusRegion.Enabled = FocusRegionToggle.IsOn;
+        _currentSettings.FocusRegion.Left = (float)(FocusRegionLeftSlider.Value / 100.0);
+        _currentSettings.FocusRegion.Top = (float)(FocusRegionTopSlider.Value / 100.0);
+        _currentSettings.FocusRegion.Width = (float)(FocusRegionWidthSlider.Value / 100.0);
+        _currentSettings.FocusRegion.Height = (float)(FocusRegionHeightSlider.Value / 100.0);
+        _currentSettings.FocusRegion.OutsideDimOpacity = (float)(FocusRegionDimSlider.Value / 100.0);
+        _currentSettings.ContentMask ??= new ContentMaskSettings();
+        _currentSettings.ContentMask.Enabled = ContentMaskToggle.IsOn;
+        _currentSettings.ContentMask.Left = (float)(ContentMaskLeftSlider.Value / 100.0);
+        _currentSettings.ContentMask.Top = (float)(ContentMaskTopSlider.Value / 100.0);
+        _currentSettings.ContentMask.Width = (float)(ContentMaskWidthSlider.Value / 100.0);
+        _currentSettings.ContentMask.Height = (float)(ContentMaskHeightSlider.Value / 100.0);
+        _currentSettings.ContentMask.Opacity = (float)(ContentMaskOpacitySlider.Value / 100.0);
         _currentSettings.ClickIndicatorEnabled = ClickIndicatorToggle.IsOn;
         _currentSettings.CursorIdleHideEnabled = CursorIdleHideToggle.IsOn;
         _currentSettings.MotionBlurEnabled = MotionBlurToggle.IsOn;
@@ -507,6 +577,20 @@ public sealed partial class ExportWindow : Window
             CornerRadiusSlider.Value = _currentSettings.CornerRadius;
             ZoomToggle.IsOn = _currentSettings.ZoomEnabled;
             ZoomLevelSlider.Value = _currentSettings.ZoomLevel;
+            _currentSettings.FocusRegion ??= new FocusRegionSettings();
+            _currentSettings.ContentMask ??= new ContentMaskSettings();
+            FocusRegionToggle.IsOn = _currentSettings.FocusRegion.Enabled;
+            FocusRegionLeftSlider.Value = Math.Clamp(_currentSettings.FocusRegion.Left * 100.0, FocusRegionLeftSlider.Minimum, FocusRegionLeftSlider.Maximum);
+            FocusRegionTopSlider.Value = Math.Clamp(_currentSettings.FocusRegion.Top * 100.0, FocusRegionTopSlider.Minimum, FocusRegionTopSlider.Maximum);
+            FocusRegionWidthSlider.Value = Math.Clamp(_currentSettings.FocusRegion.Width * 100.0, FocusRegionWidthSlider.Minimum, FocusRegionWidthSlider.Maximum);
+            FocusRegionHeightSlider.Value = Math.Clamp(_currentSettings.FocusRegion.Height * 100.0, FocusRegionHeightSlider.Minimum, FocusRegionHeightSlider.Maximum);
+            FocusRegionDimSlider.Value = Math.Clamp(_currentSettings.FocusRegion.OutsideDimOpacity * 100.0, FocusRegionDimSlider.Minimum, FocusRegionDimSlider.Maximum);
+            ContentMaskToggle.IsOn = _currentSettings.ContentMask.Enabled;
+            ContentMaskLeftSlider.Value = Math.Clamp(_currentSettings.ContentMask.Left * 100.0, ContentMaskLeftSlider.Minimum, ContentMaskLeftSlider.Maximum);
+            ContentMaskTopSlider.Value = Math.Clamp(_currentSettings.ContentMask.Top * 100.0, ContentMaskTopSlider.Minimum, ContentMaskTopSlider.Maximum);
+            ContentMaskWidthSlider.Value = Math.Clamp(_currentSettings.ContentMask.Width * 100.0, ContentMaskWidthSlider.Minimum, ContentMaskWidthSlider.Maximum);
+            ContentMaskHeightSlider.Value = Math.Clamp(_currentSettings.ContentMask.Height * 100.0, ContentMaskHeightSlider.Minimum, ContentMaskHeightSlider.Maximum);
+            ContentMaskOpacitySlider.Value = Math.Clamp(_currentSettings.ContentMask.Opacity * 100.0, ContentMaskOpacitySlider.Minimum, ContentMaskOpacitySlider.Maximum);
             ClickIndicatorToggle.IsOn = _currentSettings.ClickIndicatorEnabled;
             CursorIdleHideToggle.IsOn = _currentSettings.CursorIdleHideEnabled;
             MotionBlurToggle.IsOn = _currentSettings.MotionBlurEnabled;
@@ -679,6 +763,16 @@ public sealed partial class ExportWindow : Window
         PaddingValueText.Text = $"{(int)PaddingSlider.Value} px";
         CornerValueText.Text = $"{(int)CornerRadiusSlider.Value} px";
         ZoomValueText.Text = $"{ZoomLevelSlider.Value:F1}x";
+        FocusRegionLeftValueText.Text = $"{FocusRegionLeftSlider.Value:F0}%";
+        FocusRegionTopValueText.Text = $"{FocusRegionTopSlider.Value:F0}%";
+        FocusRegionWidthValueText.Text = $"{FocusRegionWidthSlider.Value:F0}%";
+        FocusRegionHeightValueText.Text = $"{FocusRegionHeightSlider.Value:F0}%";
+        FocusRegionDimValueText.Text = $"{FocusRegionDimSlider.Value:F0}%";
+        ContentMaskLeftValueText.Text = $"{ContentMaskLeftSlider.Value:F0}%";
+        ContentMaskTopValueText.Text = $"{ContentMaskTopSlider.Value:F0}%";
+        ContentMaskWidthValueText.Text = $"{ContentMaskWidthSlider.Value:F0}%";
+        ContentMaskHeightValueText.Text = $"{ContentMaskHeightSlider.Value:F0}%";
+        ContentMaskOpacityValueText.Text = $"{ContentMaskOpacitySlider.Value:F0}%";
         BitrateValueText.Text = $"{(int)BitrateSlider.Value} Mbps";
         MotionBlurValueText.Text = $"{MotionBlurIntensitySlider.Value * 100:F0}%";
         KeyboardHudDurationValueText.Text = $"{(int)KeyboardHudDurationSlider.Value} ms";
@@ -691,6 +785,8 @@ public sealed partial class ExportWindow : Window
         GifSettingsSection.Visibility = isGif ? Visibility.Visible : Visibility.Collapsed;
         BitrateSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
         AudioSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
+        FocusRegionControlsPanel.Visibility = FocusRegionToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        ContentMaskControlsPanel.Visibility = ContentMaskToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         ExportBtn.Content = isGif ? "Export GIF" : "Export Video";
 
         SystemAudioGainSlider.IsEnabled = SystemAudioToggle.IsOn && SystemAudioToggle.IsEnabled;
@@ -851,4 +947,76 @@ public sealed partial class ExportWindow : Window
 
         return sanitized.Length == 0 ? "screenstudio-preset" : sanitized;
     }
+
+    private void NormalizeFocusRegionControls()
+    {
+        double left = Math.Clamp(FocusRegionLeftSlider.Value, FocusRegionLeftSlider.Minimum, FocusRegionLeftSlider.Maximum);
+        double top = Math.Clamp(FocusRegionTopSlider.Value, FocusRegionTopSlider.Minimum, FocusRegionTopSlider.Maximum);
+        double width = Math.Clamp(FocusRegionWidthSlider.Value, FocusRegionWidthSlider.Minimum, FocusRegionWidthSlider.Maximum);
+        double height = Math.Clamp(FocusRegionHeightSlider.Value, FocusRegionHeightSlider.Minimum, FocusRegionHeightSlider.Maximum);
+
+        width = Math.Min(width, 100.0 - left);
+        height = Math.Min(height, 100.0 - top);
+        width = Math.Max(width, FocusRegionWidthSlider.Minimum);
+        height = Math.Max(height, FocusRegionHeightSlider.Minimum);
+        left = Math.Min(left, 100.0 - width);
+        top = Math.Min(top, 100.0 - height);
+
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            FocusRegionLeftSlider.Value = left;
+            FocusRegionTopSlider.Value = top;
+            FocusRegionWidthSlider.Value = width;
+            FocusRegionHeightSlider.Value = height;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+    }
+
+    private void NormalizeContentMaskControls()
+    {
+        double left = Math.Clamp(ContentMaskLeftSlider.Value, ContentMaskLeftSlider.Minimum, ContentMaskLeftSlider.Maximum);
+        double top = Math.Clamp(ContentMaskTopSlider.Value, ContentMaskTopSlider.Minimum, ContentMaskTopSlider.Maximum);
+        double width = Math.Clamp(ContentMaskWidthSlider.Value, ContentMaskWidthSlider.Minimum, ContentMaskWidthSlider.Maximum);
+        double height = Math.Clamp(ContentMaskHeightSlider.Value, ContentMaskHeightSlider.Minimum, ContentMaskHeightSlider.Maximum);
+
+        width = Math.Min(width, 100.0 - left);
+        height = Math.Min(height, 100.0 - top);
+        width = Math.Max(width, ContentMaskWidthSlider.Minimum);
+        height = Math.Max(height, ContentMaskHeightSlider.Minimum);
+        left = Math.Min(left, 100.0 - width);
+        top = Math.Min(top, 100.0 - height);
+
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            ContentMaskLeftSlider.Value = left;
+            ContentMaskTopSlider.Value = top;
+            ContentMaskWidthSlider.Value = width;
+            ContentMaskHeightSlider.Value = height;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+    }
+
+    private bool ShouldRefreshPreviewForSettingChange(object sender)
+        => ReferenceEquals(sender, FocusRegionToggle)
+        || ReferenceEquals(sender, FocusRegionLeftSlider)
+        || ReferenceEquals(sender, FocusRegionTopSlider)
+        || ReferenceEquals(sender, FocusRegionWidthSlider)
+        || ReferenceEquals(sender, FocusRegionHeightSlider)
+        || ReferenceEquals(sender, FocusRegionDimSlider)
+        || ReferenceEquals(sender, ContentMaskToggle)
+        || ReferenceEquals(sender, ContentMaskLeftSlider)
+        || ReferenceEquals(sender, ContentMaskTopSlider)
+        || ReferenceEquals(sender, ContentMaskWidthSlider)
+        || ReferenceEquals(sender, ContentMaskHeightSlider)
+        || ReferenceEquals(sender, ContentMaskOpacitySlider);
 }

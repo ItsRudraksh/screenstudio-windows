@@ -23,6 +23,8 @@ public sealed class FrameCompositor : IDisposable
     private readonly int _canvasHeight;
     private readonly OutputLayoutPlan _layoutPlan;
     private readonly SKRect _screenRect;
+    private readonly FocusRegionResolvedRegion? _focusRegion;
+    private readonly ContentMaskResolvedRegion? _contentMask;
 
     // Pre-allocated rendering resources
     private readonly SKBitmap _canvasBitmap;   // output canvas, reused every frame
@@ -31,6 +33,8 @@ public sealed class FrameCompositor : IDisposable
 
     private readonly CursorRenderer _cursorRenderer;
     private readonly ClickIndicatorRenderer _clickRenderer;
+    private readonly ContentMaskRenderer? _contentMaskRenderer;
+    private readonly FocusRegionRenderer? _focusRegionRenderer;
     private readonly KeyboardHudRenderer? _hudRenderer;
     private readonly WebcamReactiveLayoutResolver _webcamLayoutResolver;
     private WebcamRenderer? _webcamRenderer;
@@ -65,6 +69,8 @@ public sealed class FrameCompositor : IDisposable
         _canvasWidth = _layoutPlan.CanvasWidth;
         _canvasHeight = _layoutPlan.CanvasHeight;
         _screenRect = ToSkRect(_layoutPlan.ScreenRect);
+        _contentMask = ContentMaskResolver.Resolve(sourceWidth, sourceHeight, _layoutPlan, settings.ContentMask);
+        _focusRegion = FocusRegionResolver.Resolve(sourceWidth, sourceHeight, _layoutPlan, settings.FocusRegion);
 
         // Pre-allocate bitmaps
         _canvasBitmap = new SKBitmap(_canvasWidth, _canvasHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
@@ -73,6 +79,8 @@ public sealed class FrameCompositor : IDisposable
 
         _cursorRenderer = new CursorRenderer();
         _clickRenderer = new ClickIndicatorRenderer();
+        _contentMaskRenderer = _contentMask is null ? null : new ContentMaskRenderer();
+        _focusRegionRenderer = _focusRegion is null ? null : new FocusRegionRenderer();
         _webcamLayoutResolver = new WebcamReactiveLayoutResolver(settings);
 
         if (settings.KeyboardHudEnabled)
@@ -248,6 +256,10 @@ public sealed class FrameCompositor : IDisposable
         _canvas.Save();
         _canvas.ClipRoundRect(roundRect, antialias: true);
         _canvas.DrawBitmap(_sourceBitmap, _screenRect, drawPaint);
+        if (_contentMaskRenderer is not null && _contentMask is not null)
+            _contentMaskRenderer.Draw(_canvas, ToSkRect(_contentMask.CanvasRect), _contentMask.Opacity);
+        if (_focusRegionRenderer is not null && _focusRegion is not null)
+            _focusRegionRenderer.Draw(_canvas, _screenRect, ToSkRect(_focusRegion.CanvasRect), _focusRegion.OutsideDimOpacity);
         _canvas.Restore();
 
         // Layer 5: Cursor overlay at smoothed position (in source coords → offset by padding)
@@ -343,6 +355,8 @@ public sealed class FrameCompositor : IDisposable
         _backgroundShader?.Dispose();
         _cursorRenderer.Dispose();
         _clickRenderer.Dispose();
+        _contentMaskRenderer?.Dispose();
+        _focusRegionRenderer?.Dispose();
         _hudRenderer?.Dispose();
         _webcamRenderer?.Dispose();
     }
