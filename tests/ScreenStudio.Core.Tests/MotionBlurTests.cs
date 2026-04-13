@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
 
@@ -6,6 +7,9 @@ namespace ScreenStudio.Core.Tests;
 
 public class MotionBlurTests
 {
+    private static OutputLayoutPlan ResolveLayout(ExportSettings settings, int width = 100, int height = 100)
+        => OutputLayoutResolver.Resolve(width, height, settings);
+
     private static CursorPresentationState VisibleCursor(float x, float y, string type = "arrow")
         => new(x, y, type, 1f, true);
 
@@ -148,5 +152,70 @@ public class MotionBlurTests
             ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
 
         Assert.True(true);
+    }
+
+    [Fact]
+    public void ResolveMotionBlurParameters_BlurDisabled_ReturnsNone()
+    {
+        var settings = BlurSettings(enabled: false);
+        var result = FrameCompositor.ResolveMotionBlurParameters(
+            settings,
+            new ZoomState(50, 50, 1.0f),
+            new ZoomState(50, 50, 1.4f),
+            ResolveLayout(settings));
+
+        Assert.Equal(MotionBlurRenderMode.None, result.Mode);
+        Assert.Equal(0f, result.SigmaX);
+        Assert.Equal(0f, result.SigmaY);
+    }
+
+    [Fact]
+    public void ResolveMotionBlurParameters_UniformMode_UsesScaleDelta()
+    {
+        var settings = BlurSettings(enabled: true);
+        settings.MotionBlurMode = MotionBlurMode.Uniform;
+
+        var result = FrameCompositor.ResolveMotionBlurParameters(
+            settings,
+            new ZoomState(50, 50, 1.0f),
+            new ZoomState(50, 50, 1.1f),
+            ResolveLayout(settings));
+
+        Assert.Equal(MotionBlurRenderMode.Uniform, result.Mode);
+        Assert.True(result.SigmaX > 0f);
+        Assert.Equal(result.SigmaX, result.SigmaY);
+    }
+
+    [Fact]
+    public void ResolveMotionBlurParameters_DirectionalMode_RespondsToFocusDelta()
+    {
+        var settings = BlurSettings(enabled: true);
+        settings.MotionBlurMode = MotionBlurMode.Directional;
+
+        var result = FrameCompositor.ResolveMotionBlurParameters(
+            settings,
+            new ZoomState(20, 20, 1.0f),
+            new ZoomState(80, 80, 1.0f),
+            ResolveLayout(settings));
+
+        Assert.Equal(MotionBlurRenderMode.Directional, result.Mode);
+        Assert.True(result.FocusDeltaPx > 0f);
+        Assert.True(result.SigmaX >= result.SigmaY);
+    }
+
+    [Fact]
+    public void ResolveMotionBlurParameters_DirectionalMode_FallsBackToUniformWithoutDirection()
+    {
+        var settings = BlurSettings(enabled: true);
+        settings.MotionBlurMode = MotionBlurMode.Directional;
+
+        var result = FrameCompositor.ResolveMotionBlurParameters(
+            settings,
+            new ZoomState(50, 50, 1.0f),
+            new ZoomState(50, 50, 1.2f),
+            ResolveLayout(settings));
+
+        Assert.Equal(MotionBlurRenderMode.Uniform, result.Mode);
+        Assert.True(result.SigmaX > 0f);
     }
 }

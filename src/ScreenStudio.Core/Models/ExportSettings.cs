@@ -12,9 +12,12 @@ public sealed class ExportSettings
 
     // ── Background ──
     // Default: dark blue-to-navy gradient. Solid color looks flat; gradient looks premium.
+    public BackgroundKind BackgroundKind { get; set; } = BackgroundKind.ColorOrGradient;
     public uint BackgroundColor { get; set; } = 0xFF1A1A2E;           // start color (dark blue)
     public uint BackgroundGradientEndColor { get; set; } = 0xFF16213E; // end color (navy)
     public bool UseGradientBackground { get; set; } = true;           // false → solid BackgroundColor
+    public string? BackgroundImagePath { get; set; }
+    public BackgroundImageFitMode BackgroundImageFitMode { get; set; } = BackgroundImageFitMode.Fill;
 
     // ── Screen frame ──
     // Padding=80: 40px clips the 40px shadow blur radius; 80px gives proper breathing room.
@@ -38,12 +41,15 @@ public sealed class ExportSettings
     public float ZoomLevel { get; set; } = 1.5f;                      // 1.5× = 50% closer
     public int ZoomHoldDurationMs { get; set; } = 800;
     public int ZoomTransitionDurationMs { get; set; } = 400;
+    public ZoomAnimationStyle ZoomAnimationStyle { get; set; } = ZoomAnimationStyle.Smooth;
+    public ZoomAnimationSpeedPreset ZoomAnimationSpeedPreset { get; set; } = ZoomAnimationSpeedPreset.Balanced;
     public CropRegionSettings CropRegion { get; set; }
     public FocusRegionSettings FocusRegion { get; set; }
     public ContentMaskSettings ContentMask { get; set; }
 
     // ── Motion blur (Phase 3) ──
     public bool MotionBlurEnabled { get; set; } = false;
+    public MotionBlurMode MotionBlurMode { get; set; } = MotionBlurMode.Uniform;
     public float MotionBlurIntensity { get; set; } = 0.5f;            // 0.0 – 1.0  (user-facing slider)
     public float MotionBlurThreshold { get; set; } = 0.003f;          // |deltaScale| below this → no blur
     public float MotionBlurMaxSigma { get; set; } = 12f;              // clamp sigma to avoid over-blur
@@ -95,6 +101,9 @@ public sealed class ExportSettings
         BackgroundColor = BackgroundColor,
         BackgroundGradientEndColor = BackgroundGradientEndColor,
         UseGradientBackground = UseGradientBackground,
+        BackgroundKind = BackgroundKind,
+        BackgroundImagePath = BackgroundImagePath,
+        BackgroundImageFitMode = BackgroundImageFitMode,
         Padding = Padding,
         CornerRadius = CornerRadius,
         ShadowBlurRadius = ShadowBlurRadius,
@@ -111,10 +120,13 @@ public sealed class ExportSettings
         ZoomLevel = ZoomLevel,
         ZoomHoldDurationMs = ZoomHoldDurationMs,
         ZoomTransitionDurationMs = ZoomTransitionDurationMs,
+        ZoomAnimationStyle = ZoomAnimationStyle,
+        ZoomAnimationSpeedPreset = ZoomAnimationSpeedPreset,
         CropRegion = CropRegion?.Clone() ?? new CropRegionSettings(),
         FocusRegion = FocusRegion?.Clone() ?? new FocusRegionSettings(),
         ContentMask = ContentMask?.Clone() ?? new ContentMaskSettings(),
         MotionBlurEnabled = MotionBlurEnabled,
+        MotionBlurMode = MotionBlurMode,
         MotionBlurIntensity = MotionBlurIntensity,
         MotionBlurThreshold = MotionBlurThreshold,
         MotionBlurMaxSigma = MotionBlurMaxSigma,
@@ -155,6 +167,18 @@ public sealed class ExportSettings
 
 public enum ExportFormat { Mp4, Gif }
 
+public enum BackgroundKind
+{
+    ColorOrGradient,
+    Image,
+}
+
+public enum BackgroundImageFitMode
+{
+    Fill,
+    Fit,
+}
+
 public enum OutputLayoutPreset
 {
     SourceDefault,
@@ -175,6 +199,26 @@ public enum AudioPolishMode
     None,
     Balanced,
     BalancedAndNormalized,
+}
+
+public enum ZoomAnimationStyle
+{
+    Smooth,
+    Snappy,
+    Instant,
+}
+
+public enum ZoomAnimationSpeedPreset
+{
+    Fast,
+    Balanced,
+    Slow,
+}
+
+public enum MotionBlurMode
+{
+    Uniform,
+    Directional,
 }
 
 public enum WebcamShape    { Circle, RoundedRect }

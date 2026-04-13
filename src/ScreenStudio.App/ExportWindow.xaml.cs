@@ -768,6 +768,27 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private async void OnSelectBackgroundImageClick(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        InitializePicker(picker);
+        picker.SuggestedStartLocation = PickerLocationId.PicturesLibrary;
+        picker.FileTypeFilter.Add(".png");
+        picker.FileTypeFilter.Add(".jpg");
+        picker.FileTypeFilter.Add(".jpeg");
+        picker.FileTypeFilter.Add(".bmp");
+        picker.FileTypeFilter.Add(".webp");
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+            return;
+
+        ApplyBackgroundImageSelection(file.Path, enableImageBackground: true);
+    }
+
+    private void OnClearBackgroundImageClick(object sender, RoutedEventArgs e)
+        => ApplyBackgroundImageSelection(null, enableImageBackground: false);
+
     private async void OnExportReusablePresetClick(object sender, RoutedEventArgs e)
     {
         if (_selectedReusablePresetId is null)
@@ -1009,10 +1030,24 @@ public sealed partial class ExportWindow : Window
         NormalizeFocusRegionControls();
         NormalizeContentMaskControls();
 
+        if (TryParseHexColor(BackgroundColorTextBox.Text, out uint backgroundColor))
+            _currentSettings.BackgroundColor = backgroundColor;
+
+        _currentSettings.BackgroundKind = BackgroundImageToggle.IsOn
+            ? BackgroundKind.Image
+            : BackgroundKind.ColorOrGradient;
+        _currentSettings.BackgroundImagePath = string.IsNullOrWhiteSpace(BackgroundImagePathTextBox.Text)
+            ? null
+            : BackgroundImagePathTextBox.Text.Trim();
+        _currentSettings.BackgroundImageFitMode = BackgroundImageFitCombo.SelectedIndex == 1
+            ? BackgroundImageFitMode.Fit
+            : BackgroundImageFitMode.Fill;
         _currentSettings.Padding = (int)PaddingSlider.Value;
         _currentSettings.CornerRadius = (float)CornerRadiusSlider.Value;
         _currentSettings.ZoomEnabled = ZoomToggle.IsOn;
         _currentSettings.ZoomLevel = (float)ZoomLevelSlider.Value;
+        _currentSettings.ZoomAnimationStyle = (ZoomAnimationStyle)ZoomAnimationStyleCombo.SelectedIndex;
+        _currentSettings.ZoomAnimationSpeedPreset = (ZoomAnimationSpeedPreset)ZoomAnimationSpeedCombo.SelectedIndex;
         _currentSettings.CropRegion ??= new CropRegionSettings();
         _currentSettings.CropRegion.Enabled = CropToggle.IsOn;
         _currentSettings.CropRegion.Left = (float)(CropLeftBox.Value / 100.0);
@@ -1036,6 +1071,7 @@ public sealed partial class ExportWindow : Window
         _currentSettings.ClickIndicatorEnabled = ClickIndicatorToggle.IsOn;
         _currentSettings.CursorIdleHideEnabled = CursorIdleHideToggle.IsOn;
         _currentSettings.MotionBlurEnabled = MotionBlurToggle.IsOn;
+        _currentSettings.MotionBlurMode = (MotionBlurMode)MotionBlurModeCombo.SelectedIndex;
         _currentSettings.MotionBlurIntensity = (float)MotionBlurIntensitySlider.Value;
         _currentSettings.KeyboardHudEnabled = KeyboardHudToggle.IsOn;
         _currentSettings.KeyboardHudDurationMs = (int)KeyboardHudDurationSlider.Value;
@@ -1101,10 +1137,16 @@ public sealed partial class ExportWindow : Window
         _isSyncingSettingsUi = true;
         try
         {
+            BackgroundColorTextBox.Text = FormatHexColor(_currentSettings.BackgroundColor);
+            BackgroundImageToggle.IsOn = _currentSettings.BackgroundKind == BackgroundKind.Image;
+            BackgroundImagePathTextBox.Text = _currentSettings.BackgroundImagePath ?? string.Empty;
+            BackgroundImageFitCombo.SelectedIndex = _currentSettings.BackgroundImageFitMode == BackgroundImageFitMode.Fit ? 1 : 0;
             PaddingSlider.Value = _currentSettings.Padding;
             CornerRadiusSlider.Value = _currentSettings.CornerRadius;
             ZoomToggle.IsOn = _currentSettings.ZoomEnabled;
             ZoomLevelSlider.Value = _currentSettings.ZoomLevel;
+            ZoomAnimationStyleCombo.SelectedIndex = (int)_currentSettings.ZoomAnimationStyle;
+            ZoomAnimationSpeedCombo.SelectedIndex = (int)_currentSettings.ZoomAnimationSpeedPreset;
             _currentSettings.CropRegion ??= new CropRegionSettings();
             _currentSettings.FocusRegion ??= new FocusRegionSettings();
             _currentSettings.ContentMask ??= new ContentMaskSettings();
@@ -1129,6 +1171,7 @@ public sealed partial class ExportWindow : Window
             ClickIndicatorToggle.IsOn = _currentSettings.ClickIndicatorEnabled;
             CursorIdleHideToggle.IsOn = _currentSettings.CursorIdleHideEnabled;
             MotionBlurToggle.IsOn = _currentSettings.MotionBlurEnabled;
+            MotionBlurModeCombo.SelectedIndex = (int)_currentSettings.MotionBlurMode;
             MotionBlurIntensitySlider.Value = _currentSettings.MotionBlurIntensity;
             KeyboardHudToggle.IsOn = _currentSettings.KeyboardHudEnabled;
             KeyboardHudDurationSlider.Value = _currentSettings.KeyboardHudDurationMs;
@@ -2228,9 +2271,17 @@ public sealed partial class ExportWindow : Window
     {
         bool isGif = FormatCombo.SelectedIndex == 1;
 
+        BackgroundImageControlsPanel.Visibility = BackgroundImageToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        ClearBackgroundImageButton.IsEnabled = !string.IsNullOrWhiteSpace(BackgroundImagePathTextBox.Text);
+        if (!TryParseHexColor(BackgroundColorTextBox.Text, out _))
+            BackgroundColorTextBox.Header = "Hex Color (invalid)";
+        else
+            BackgroundColorTextBox.Header = "Hex Color";
         PaddingValueText.Text = $"{(int)PaddingSlider.Value} px";
         CornerValueText.Text = $"{(int)CornerRadiusSlider.Value} px";
         ZoomValueText.Text = $"{ZoomLevelSlider.Value:F1}x";
+        ZoomAnimationStyleCombo.IsEnabled = ZoomToggle.IsOn;
+        ZoomAnimationSpeedCombo.IsEnabled = ZoomToggle.IsOn;
         CropControlsPanel.Visibility = CropToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         FocusRegionLeftValueText.Text = $"{FocusRegionLeftSlider.Value:F0}%";
         FocusRegionTopValueText.Text = $"{FocusRegionTopSlider.Value:F0}%";
@@ -2243,6 +2294,8 @@ public sealed partial class ExportWindow : Window
         ContentMaskHeightValueText.Text = $"{ContentMaskHeightSlider.Value:F0}%";
         ContentMaskOpacityValueText.Text = $"{ContentMaskOpacitySlider.Value:F0}%";
         BitrateValueText.Text = $"{(int)BitrateSlider.Value} Mbps";
+        MotionBlurModeCombo.IsEnabled = MotionBlurToggle.IsOn;
+        MotionBlurIntensitySlider.IsEnabled = MotionBlurToggle.IsOn;
         MotionBlurValueText.Text = $"{MotionBlurIntensitySlider.Value * 100:F0}%";
         KeyboardHudDurationValueText.Text = $"{(int)KeyboardHudDurationSlider.Value} ms";
         WebcamSizeValueText.Text = $"{(int)WebcamSizeSlider.Value}%";
@@ -2408,6 +2461,27 @@ public sealed partial class ExportWindow : Window
         WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
     }
 
+    private void ApplyBackgroundImageSelection(string? path, bool enableImageBackground)
+    {
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            BackgroundImagePathTextBox.Text = path ?? string.Empty;
+            BackgroundImageToggle.IsOn = enableImageBackground && !string.IsNullOrWhiteSpace(path);
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
     private static string SanitizeFileName(string value)
     {
         char[] invalidChars = Path.GetInvalidFileNameChars();
@@ -2515,7 +2589,14 @@ public sealed partial class ExportWindow : Window
     }
 
     private bool ShouldRefreshPreviewForSettingChange(object sender)
-        => ReferenceEquals(sender, CropToggle)
+        => ReferenceEquals(sender, BackgroundColorTextBox)
+        || ReferenceEquals(sender, BackgroundImageToggle)
+        || ReferenceEquals(sender, BackgroundImageFitCombo)
+        || ReferenceEquals(sender, ZoomToggle)
+        || ReferenceEquals(sender, ZoomLevelSlider)
+        || ReferenceEquals(sender, ZoomAnimationStyleCombo)
+        || ReferenceEquals(sender, ZoomAnimationSpeedCombo)
+        || ReferenceEquals(sender, CropToggle)
         || ReferenceEquals(sender, CropEditOverlayToggle)
         || ReferenceEquals(sender, FocusRegionToggle)
         || ReferenceEquals(sender, FocusRegionLeftSlider)
@@ -2528,7 +2609,10 @@ public sealed partial class ExportWindow : Window
         || ReferenceEquals(sender, ContentMaskTopSlider)
         || ReferenceEquals(sender, ContentMaskWidthSlider)
         || ReferenceEquals(sender, ContentMaskHeightSlider)
-        || ReferenceEquals(sender, ContentMaskOpacitySlider);
+        || ReferenceEquals(sender, ContentMaskOpacitySlider)
+        || ReferenceEquals(sender, MotionBlurToggle)
+        || ReferenceEquals(sender, MotionBlurModeCombo)
+        || ReferenceEquals(sender, MotionBlurIntensitySlider);
 
     private static double ClampEditedMs(double editedMs, double editedDurationMs)
         => Math.Min(Math.Max(0, editedMs), editedDurationMs);
@@ -2536,6 +2620,26 @@ public sealed partial class ExportWindow : Window
     private static bool RequiresBackwardPlaybackReset(double? lastRenderedEditedMs, double requestedEditedMs)
         => lastRenderedEditedMs.HasValue
         && requestedEditedMs + 0.01 < lastRenderedEditedMs.Value;
+
+    private static string FormatHexColor(uint color)
+        => $"#{color:X8}";
+
+    private static bool TryParseHexColor(string? text, out uint color)
+    {
+        color = 0;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        string normalized = text.Trim();
+        if (normalized.StartsWith('#'))
+            normalized = normalized[1..];
+
+        if (normalized.Length == 6)
+            normalized = $"FF{normalized}";
+
+        return normalized.Length == 8
+            && uint.TryParse(normalized, System.Globalization.NumberStyles.HexNumber, null, out color);
+    }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {

@@ -251,6 +251,66 @@ public sealed class ManualZoomIntegrationTests
         }
     }
 
+    [Fact]
+    public void ManualRegion_InstantStyle_JumpsImmediatelyAndSnapsBack()
+    {
+        var settings = CreateSettings();
+        settings.ZoomAnimationStyle = ZoomAnimationStyle.Instant;
+
+        var manualZoom = new ManualZoomDocument
+        {
+            SourceDurationMs = 5_000,
+            Regions =
+            [
+                new ManualZoomRegion
+                {
+                    Id = "instant",
+                    EditedStartMs = 1_000,
+                    EditedEndMs = 2_000,
+                    Left = 0.20f,
+                    Top = 0.20f,
+                    Width = 0.20f,
+                    Height = 0.20f,
+                }
+            ],
+        };
+
+        var generator = new ZoomKeyframeGenerator(
+            [],
+            manualZoom,
+            settings,
+            new CursorSmoother([], settings.CursorSmoothingTension),
+            timelineMapper: null,
+            sourceWidth: 1000,
+            sourceHeight: 1000);
+
+        Assert.Equal(1f, generator.GetZoomState(999).Scale, 3);
+        Assert.Equal(settings.ZoomLevel, generator.GetZoomState(1_000).Scale, 3);
+        Assert.Equal(settings.ZoomLevel, generator.GetZoomState(1_500).Scale, 3);
+        Assert.Equal(1f, generator.GetZoomState(2_001).Scale, 3);
+    }
+
+    [Fact]
+    public void AutoClickWindows_SpeedPresetChangesRampTiming()
+    {
+        var fast = CreateSettings();
+        fast.ZoomAnimationSpeedPreset = ZoomAnimationSpeedPreset.Fast;
+
+        var slow = CreateSettings();
+        slow.ZoomAnimationSpeedPreset = ZoomAnimationSpeedPreset.Slow;
+
+        var click = new[] { new ClickEventData(640, 360, "left", true, 1_000) };
+        var fastGenerator = new ZoomKeyframeGenerator(click, fast, new CursorSmoother([], fast.CursorSmoothingTension), 1280, 720);
+        var slowGenerator = new ZoomKeyframeGenerator(click, slow, new CursorSmoother([], slow.CursorSmoothingTension), 1280, 720);
+
+        float fastScale = fastGenerator.GetZoomState(900).Scale;
+        float slowScale = slowGenerator.GetZoomState(900).Scale;
+
+        Assert.True(slowScale > fastScale);
+        Assert.Equal(640, fastGenerator.GetZoomState(1_000).FocusX, 3);
+        Assert.Equal(360, slowGenerator.GetZoomState(1_000).FocusY, 3);
+    }
+
     private static ExportSettings CreateSettings() => new()
     {
         ZoomEnabled = true,

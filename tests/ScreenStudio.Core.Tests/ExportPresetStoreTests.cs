@@ -48,8 +48,14 @@ public sealed class ExportPresetStoreTests
         Assert.False(loaded.Settings.Gif.LoopForever);
         Assert.Equal(settings.Padding, loaded.Settings.Padding);
         Assert.Equal(settings.ZoomLevel, loaded.Settings.ZoomLevel);
+        Assert.Equal(settings.ZoomAnimationStyle, loaded.Settings.ZoomAnimationStyle);
+        Assert.Equal(settings.ZoomAnimationSpeedPreset, loaded.Settings.ZoomAnimationSpeedPreset);
         Assert.Equal(settings.SystemAudioGain, loaded.Settings.SystemAudioGain);
         Assert.Equal(settings.OutputBitrateMbps, loaded.Settings.OutputBitrateMbps);
+        Assert.Equal(settings.BackgroundKind, loaded.Settings.BackgroundKind);
+        Assert.Equal(settings.BackgroundImagePath, loaded.Settings.BackgroundImagePath);
+        Assert.Equal(settings.BackgroundImageFitMode, loaded.Settings.BackgroundImageFitMode);
+        Assert.Equal(settings.MotionBlurMode, loaded.Settings.MotionBlurMode);
         Assert.Equal(settings.FocusRegion.Enabled, loaded.Settings.FocusRegion.Enabled);
         Assert.Equal(settings.FocusRegion.Left, loaded.Settings.FocusRegion.Left);
         Assert.Equal(settings.FocusRegion.Top, loaded.Settings.FocusRegion.Top);
@@ -213,13 +219,19 @@ public sealed class ExportPresetStoreTests
 
     private static ExportSettings CreateSettings() => new()
     {
+        BackgroundKind = BackgroundKind.Image,
+        BackgroundImagePath = @"C:\Images\background.png",
+        BackgroundImageFitMode = BackgroundImageFitMode.Fit,
         Padding = 96,
         CornerRadius = 18f,
         ZoomEnabled = true,
         ZoomLevel = 1.8f,
+        ZoomAnimationStyle = ZoomAnimationStyle.Snappy,
+        ZoomAnimationSpeedPreset = ZoomAnimationSpeedPreset.Fast,
         ClickIndicatorEnabled = true,
         CursorIdleHideEnabled = true,
         MotionBlurEnabled = true,
+        MotionBlurMode = MotionBlurMode.Directional,
         MotionBlurIntensity = 0.65f,
         KeyboardHudEnabled = true,
         KeyboardHudDurationMs = 1750,

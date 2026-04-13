@@ -1,3 +1,5 @@
+using ScreenStudio.Core.Models;
+
 namespace ScreenStudio.Core.PostProcessing;
 
 internal readonly record struct ZoomFocusPoint(double TimestampMs, float X, float Y);
@@ -9,6 +11,7 @@ internal sealed class ZoomWindowData
     public double HoldEnd { get; set; }
     public double WindowEnd { get; set; }
     public float ZoomLevel { get; set; }
+    public ZoomAnimationStyle AnimationStyle { get; set; } = ZoomAnimationStyle.Smooth;
     public List<ZoomFocusPoint> FocusPoints { get; set; } = [];
 
     public static ZoomWindowData CreateFromActiveSpan(
@@ -56,6 +59,7 @@ internal sealed class ZoomWindowData
             HoldEnd = holdEnd,
             WindowEnd = windowEnd,
             ZoomLevel = zoomLevel,
+            AnimationStyle = ZoomAnimationStyle.Smooth,
             FocusPoints = orderedFocusPoints,
         };
     }

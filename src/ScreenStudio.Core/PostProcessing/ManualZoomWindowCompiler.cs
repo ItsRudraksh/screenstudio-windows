@@ -27,12 +27,14 @@ internal static class ManualZoomWindowCompiler
             float focusY = (region.Top + region.Height / 2f) * sourceHeight;
             float zoomLevel = region.ZoomLevelOverride ?? settings.ZoomLevel;
 
-            windows.Add(ZoomWindowData.CreateFromActiveSpan(
+            var window = ZoomWindowData.CreateFromActiveSpan(
                 region.EditedStartMs,
                 region.EditedEndMs,
-                settings.ZoomTransitionDurationMs,
+                ZoomKeyframeGenerator.ResolveTransitionDurationMs(settings),
                 zoomLevel,
-                [new ZoomFocusPoint(region.EditedStartMs, focusX, focusY)]));
+                [new ZoomFocusPoint(region.EditedStartMs, focusX, focusY)]);
+            window.AnimationStyle = settings.ZoomAnimationStyle;
+            windows.Add(window);
         }
 
         return windows;

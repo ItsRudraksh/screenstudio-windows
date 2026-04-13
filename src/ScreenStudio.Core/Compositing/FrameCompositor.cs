@@ -10,6 +10,21 @@ namespace ScreenStudio.Core.Compositing;
 public readonly record struct ClickIndicatorState(
     float X, float Y, float Progress);  // Progress: 0.0 = just clicked, 1.0 = fully faded
 
+internal enum MotionBlurRenderMode
+{
+    None,
+    Uniform,
+    Directional,
+}
+
+internal readonly record struct MotionBlurParameters(
+    MotionBlurRenderMode Mode,
+    float SigmaX,
+    float SigmaY,
+    float RotationDegrees,
+    float MotionMagnitude,
+    float FocusDeltaPx);
+
 /// <summary>
 /// 5-layer SkiaSharp compositing renderer.
 /// Reuses pre-allocated SKBitmap and SKCanvas every frame — zero per-frame allocations.
@@ -39,6 +54,7 @@ public sealed class FrameCompositor : IDisposable
     private readonly KeyboardHudRenderer? _hudRenderer;
     private readonly WebcamReactiveLayoutResolver _webcamLayoutResolver;
     private WebcamRenderer? _webcamRenderer;
+    private readonly SKImage? _backgroundImage;
 
     // Pre-built paints (reused every frame — no per-frame allocations)
     private readonly SKPaint _shadowPaint;
@@ -48,7 +64,8 @@ public sealed class FrameCompositor : IDisposable
     // Motion blur state
     private ZoomState _previousZoom;        // tracks last frame's zoom for delta computation
     private SKImageFilter? _blurFilter;     // cached blur filter, recreated only when sigma changes
-    private float _lastBlurSigma;           // tracks current cached sigma to avoid re-allocation
+    private float _lastBlurSigmaX;          // tracks current cached sigma to avoid re-allocation
+    private float _lastBlurSigmaY;
     private readonly SKPaint _blurPaint;    // dedicated paint for blurred screen draw
 
     /// <summary>Width of the composited output canvas in pixels.</summary>
@@ -110,10 +127,14 @@ public sealed class FrameCompositor : IDisposable
         // Motion blur: frame-0-safe init (Scale=1.0 → deltaScale=0 on first call)
         _previousZoom = new ZoomState(sourceWidth / 2f, sourceHeight / 2f, 1.0f);
         _blurPaint = new SKPaint { IsAntialias = true };
-        _lastBlurSigma = 0f;
+        _lastBlurSigmaX = 0f;
+        _lastBlurSigmaY = 0f;
 
         // Build background shader
         BuildBackgroundShader();
+        _backgroundImage = settings.BackgroundKind == BackgroundKind.Image
+            ? BackgroundImageCache.GetImage(settings.BackgroundImagePath)
+            : null;
     }
 
     /// <summary>
@@ -154,6 +175,162 @@ public sealed class FrameCompositor : IDisposable
         }
     }
 
+    internal static SKRect CalculateBackgroundImageRect(
+        int imageWidth,
+        int imageHeight,
+        int canvasWidth,
+        int canvasHeight,
+        BackgroundImageFitMode fitMode)
+    {
+        if (imageWidth <= 0 || imageHeight <= 0 || canvasWidth <= 0 || canvasHeight <= 0)
+            return SKRect.Create(0, 0, canvasWidth, canvasHeight);
+
+        float widthScale = canvasWidth / (float)imageWidth;
+        float heightScale = canvasHeight / (float)imageHeight;
+        float scale = fitMode == BackgroundImageFitMode.Fit
+            ? MathF.Min(widthScale, heightScale)
+            : MathF.Max(widthScale, heightScale);
+
+        float scaledWidth = imageWidth * scale;
+        float scaledHeight = imageHeight * scale;
+        float left = (canvasWidth - scaledWidth) * 0.5f;
+        float top = (canvasHeight - scaledHeight) * 0.5f;
+        return new SKRect(left, top, left + scaledWidth, top + scaledHeight);
+    }
+
+    private void DrawFallbackBackground()
+    {
+        using var bgPaint = new SKPaint();
+        if (_backgroundShader != null)
+        {
+            bgPaint.Shader = _backgroundShader;
+        }
+        else
+        {
+            uint c = _settings.BackgroundColor;
+            bgPaint.Color = new SKColor(
+                (byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)(c >> 24));
+        }
+
+        _canvas.DrawRect(0, 0, _canvasWidth, _canvasHeight, bgPaint);
+    }
+
+    private void DrawBackground()
+    {
+        DrawFallbackBackground();
+
+        if (_settings.BackgroundKind != BackgroundKind.Image || _backgroundImage is null)
+            return;
+
+        SKRect imageRect = CalculateBackgroundImageRect(
+            _backgroundImage.Width,
+            _backgroundImage.Height,
+            _canvasWidth,
+            _canvasHeight,
+            _settings.BackgroundImageFitMode);
+
+        _canvas.DrawImage(_backgroundImage, imageRect);
+    }
+
+    private void DrawDirectionalMotionBlurredScreen(MotionBlurParameters blurParameters)
+    {
+        float angleRadians = blurParameters.RotationDegrees * (MathF.PI / 180f);
+        float directionX = MathF.Cos(angleRadians);
+        float directionY = MathF.Sin(angleRadians);
+
+        int sampleRadius = Math.Clamp((int)MathF.Ceiling(blurParameters.SigmaX / 2f), 1, 4);
+        float spreadPx = MathF.Max(blurParameters.SigmaX * 1.25f, 1f);
+
+        float weightSum = 0f;
+        for (int i = -sampleRadius; i <= sampleRadius; i++)
+            weightSum += sampleRadius + 1 - MathF.Abs(i);
+
+        using var paint = new SKPaint { IsAntialias = true };
+        for (int i = -sampleRadius; i <= sampleRadius; i++)
+        {
+            float weight = sampleRadius + 1 - MathF.Abs(i);
+            float alpha = weight / weightSum;
+            float offset = sampleRadius == 0
+                ? 0f
+                : (i / (float)sampleRadius) * spreadPx;
+
+            paint.Color = SKColors.White.WithAlpha((byte)Math.Clamp(alpha * 255f, 0f, 255f));
+
+            SKRect destinationRect = new(
+                _screenRect.Left + (directionX * offset),
+                _screenRect.Top + (directionY * offset),
+                _screenRect.Right + (directionX * offset),
+                _screenRect.Bottom + (directionY * offset));
+
+            _canvas.DrawBitmap(_sourceBitmap, _sourceViewportRect, destinationRect, paint);
+        }
+    }
+
+    internal static MotionBlurParameters ResolveMotionBlurParameters(
+        ExportSettings settings,
+        ZoomState previousZoom,
+        ZoomState currentZoom,
+        OutputLayoutPlan layoutPlan)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (!settings.MotionBlurEnabled)
+            return new MotionBlurParameters(MotionBlurRenderMode.None, 0f, 0f, 0f, 0f, 0f);
+
+        float deltaScale = currentZoom.Scale - previousZoom.Scale;
+        float absDeltaScale = MathF.Abs(deltaScale);
+        float scaleMotion = absDeltaScale * settings.MotionBlurIntensity * 80f;
+
+        static (float X, float Y) MapClampedFocusToCanvas(ZoomState zoom, OutputLayoutPlan plan)
+        {
+            var clamped = SourceViewportMapper.ClampSourcePointToViewport(zoom.FocusX, zoom.FocusY, plan);
+            bool mapped = SourceViewportMapper.TryMapSourcePointToCanvas(clamped.X, clamped.Y, plan, out float canvasX, out float canvasY);
+            return mapped
+                ? (canvasX, canvasY)
+                : ((plan.ScreenRect.Left + plan.ScreenRect.Right) * 0.5f, (plan.ScreenRect.Top + plan.ScreenRect.Bottom) * 0.5f);
+        }
+
+        var previousFocus = MapClampedFocusToCanvas(previousZoom, layoutPlan);
+        var currentFocus = MapClampedFocusToCanvas(currentZoom, layoutPlan);
+        float dx = currentFocus.X - previousFocus.X;
+        float dy = currentFocus.Y - previousFocus.Y;
+        float focusDeltaPx = MathF.Sqrt((dx * dx) + (dy * dy));
+
+        bool hasScaleMotion = absDeltaScale > settings.MotionBlurThreshold;
+        bool hasFocusMotion = focusDeltaPx > 0.5f;
+        if (!hasScaleMotion && !hasFocusMotion)
+            return new MotionBlurParameters(MotionBlurRenderMode.None, 0f, 0f, 0f, 0f, focusDeltaPx);
+
+        float uniformSigma = MathF.Min(scaleMotion, settings.MotionBlurMaxSigma);
+        if (settings.MotionBlurMode == MotionBlurMode.Uniform || !hasFocusMotion)
+        {
+            if (uniformSigma <= 0.01f)
+                return new MotionBlurParameters(MotionBlurRenderMode.None, 0f, 0f, 0f, scaleMotion, focusDeltaPx);
+
+            return new MotionBlurParameters(
+                MotionBlurRenderMode.Uniform,
+                uniformSigma,
+                uniformSigma,
+                0f,
+                scaleMotion,
+                focusDeltaPx);
+        }
+
+        float focusMotion = focusDeltaPx * settings.MotionBlurIntensity * 0.08f;
+        float majorSigma = MathF.Min(MathF.Max(focusMotion, uniformSigma), settings.MotionBlurMaxSigma);
+        float minorSigma = MathF.Min(majorSigma * 0.35f, settings.MotionBlurMaxSigma);
+        if (majorSigma <= 0.01f)
+            return new MotionBlurParameters(MotionBlurRenderMode.None, 0f, 0f, 0f, focusMotion, focusDeltaPx);
+
+        return new MotionBlurParameters(
+            MotionBlurRenderMode.Directional,
+            majorSigma,
+            minorSigma,
+            MathF.Atan2(dy, dx) * (180f / MathF.PI),
+            MathF.Max(scaleMotion, focusMotion),
+            focusDeltaPx);
+    }
+
     /// <summary>
     /// Composites a single frame. Writes the result into outputBuffer.
     /// </summary>
@@ -187,20 +364,7 @@ public sealed class FrameCompositor : IDisposable
         // Layer 1: Clear canvas with background color or gradient
         // ──────────────────────────────────────────────────────
         _canvas.Clear();
-        using (var bgPaint = new SKPaint())
-        {
-            if (_backgroundShader != null)
-            {
-                bgPaint.Shader = _backgroundShader;
-            }
-            else
-            {
-                uint c = _settings.BackgroundColor;
-                bgPaint.Color = new SKColor(
-                    (byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)(c >> 24));
-            }
-            _canvas.DrawRect(0, 0, _canvasWidth, _canvasHeight, bgPaint);
-        }
+        DrawBackground();
 
         // ──────────────────────────────────────────────────────
         // Layer 2 + transform: Apply zoom matrix then draw content
@@ -229,36 +393,34 @@ public sealed class FrameCompositor : IDisposable
         _canvas.DrawRoundRect(roundRect, _shadowPaint);
 
         // Layer 4: Screen content with rounded corners + optional motion blur
-        float deltaScale = zoom.Scale - _previousZoom.Scale;
-        float absDelta = MathF.Abs(deltaScale);
-        bool applyBlur = _settings.MotionBlurEnabled && absDelta > _settings.MotionBlurThreshold;
+        MotionBlurParameters blurParameters = ResolveMotionBlurParameters(_settings, _previousZoom, zoom, _layoutPlan);
 
-        SKPaint drawPaint;
-        if (applyBlur)
+        SKPaint drawPaint = _screenPaint;
+        if (blurParameters.Mode == MotionBlurRenderMode.Uniform)
         {
-            // Sigma scales linearly with |deltaScale| × intensity × scale factor
-            // scaleFactor of 80 maps typical deltaScale range (0.003–0.03) to sigma range (0.1–2.4) at intensity=1.0
-            float sigma = absDelta * _settings.MotionBlurIntensity * 80f;
-            sigma = MathF.Min(sigma, _settings.MotionBlurMaxSigma);
-
-            // Only rebuild the filter if sigma actually changed (avoid per-frame allocation)
-            if (MathF.Abs(sigma - _lastBlurSigma) > 0.01f)
+            if (MathF.Abs(blurParameters.SigmaX - _lastBlurSigmaX) > 0.01f
+                || MathF.Abs(blurParameters.SigmaY - _lastBlurSigmaY) > 0.01f)
             {
                 _blurFilter?.Dispose();
-                _blurFilter = SKImageFilter.CreateBlur(sigma, sigma);
+                _blurFilter = SKImageFilter.CreateBlur(blurParameters.SigmaX, blurParameters.SigmaY);
                 _blurPaint.ImageFilter = _blurFilter;
-                _lastBlurSigma = sigma;
+                _lastBlurSigmaX = blurParameters.SigmaX;
+                _lastBlurSigmaY = blurParameters.SigmaY;
             }
+
             drawPaint = _blurPaint;
-        }
-        else
-        {
-            drawPaint = _screenPaint;
         }
 
         _canvas.Save();
         _canvas.ClipRoundRect(roundRect, antialias: true);
-        _canvas.DrawBitmap(_sourceBitmap, _sourceViewportRect, _screenRect, drawPaint);
+        if (blurParameters.Mode == MotionBlurRenderMode.Directional)
+        {
+            DrawDirectionalMotionBlurredScreen(blurParameters);
+        }
+        else
+        {
+            _canvas.DrawBitmap(_sourceBitmap, _sourceViewportRect, _screenRect, drawPaint);
+        }
         if (_contentMaskRenderer is not null && _contentMask is not null)
             _contentMaskRenderer.Draw(_canvas, ToSkRect(_contentMask.CanvasRect), _contentMask.Opacity);
         if (_focusRegionRenderer is not null && _focusRegion is not null)

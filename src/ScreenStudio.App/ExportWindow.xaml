@@ -252,6 +252,57 @@
                     <TextBlock Text="Export Settings"
                                Style="{ThemeResource SubtitleTextBlockStyle}" />
 
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Background"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Default background color" />
+                            <TextBox x:Name="BackgroundColorTextBox"
+                                     Header="Hex Color"
+                                     PlaceholderText="#1A1A2E or #FF1A1A2E"
+                                     TextChanged="OnSettingChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Use local image background" />
+                            <ToggleSwitch x:Name="BackgroundImageToggle"
+                                          IsOn="False"
+                                          Toggled="OnSettingChanged" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="BackgroundImageControlsPanel"
+                                    Spacing="8"
+                                    Visibility="Collapsed">
+                            <TextBox x:Name="BackgroundImagePathTextBox"
+                                     Header="Selected Image"
+                                     IsReadOnly="True"
+                                     PlaceholderText="No image selected" />
+
+                            <Grid ColumnDefinitions="Auto,Auto,*"
+                                  ColumnSpacing="8">
+                                <Button x:Name="SelectBackgroundImageButton"
+                                        Content="Browse..."
+                                        Click="OnSelectBackgroundImageClick" />
+                                <Button x:Name="ClearBackgroundImageButton"
+                                        Grid.Column="1"
+                                        Content="Clear"
+                                        Click="OnClearBackgroundImageClick" />
+                            </Grid>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Image Fit" />
+                                <ComboBox x:Name="BackgroundImageFitCombo"
+                                          SelectedIndex="0"
+                                          SelectionChanged="OnSettingChanged"
+                                          HorizontalAlignment="Stretch">
+                                    <ComboBoxItem Content="Fill" />
+                                    <ComboBoxItem Content="Fit" />
+                                </ComboBox>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+
                     <!-- Padding -->
                     <StackPanel Spacing="6">
                         <TextBlock Text="Padding" />
@@ -296,6 +347,28 @@
                                    Text="1.5×"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                    FontSize="12" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Zoom Animation Style" />
+                        <ComboBox x:Name="ZoomAnimationStyleCombo"
+                                  SelectedIndex="0"
+                                  SelectionChanged="OnSettingChanged">
+                            <x:String>Smooth</x:String>
+                            <x:String>Snappy</x:String>
+                            <x:String>Instant</x:String>
+                        </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Zoom Animation Speed" />
+                        <ComboBox x:Name="ZoomAnimationSpeedCombo"
+                                  SelectedIndex="1"
+                                  SelectionChanged="OnSettingChanged">
+                            <x:String>Fast</x:String>
+                            <x:String>Balanced</x:String>
+                            <x:String>Slow</x:String>
+                        </ComboBox>
                     </StackPanel>
 
                     <StackPanel Spacing="10">
@@ -617,6 +690,16 @@
                     </StackPanel>
 
                     <!-- Motion Blur -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Motion Blur Mode" />
+                        <ComboBox x:Name="MotionBlurModeCombo"
+                                  SelectedIndex="0"
+                                  SelectionChanged="OnSettingChanged">
+                            <x:String>Uniform</x:String>
+                            <x:String>Directional</x:String>
+                        </ComboBox>
+                    </StackPanel>
+
                     <StackPanel Spacing="6">
                         <TextBlock Text="Motion Blur on Zoom" />
                         <ToggleSwitch x:Name="MotionBlurToggle"

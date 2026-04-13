@@ -89,7 +89,7 @@ public sealed class ZoomKeyframeGenerator
                 ? (float)((timestampMs - window.WindowStart) / easeInDurationMs)
                 : 1f;
             t = Math.Clamp(t, 0f, 1f);
-            return 1f + (window.ZoomLevel - 1f) * EasingFunctions.CubicEaseInOut(t);
+            return 1f + (window.ZoomLevel - 1f) * EvaluateZoomCurve(window.AnimationStyle, t, entering: true);
         }
 
         if (timestampMs < window.HoldEnd)
@@ -100,7 +100,36 @@ public sealed class ZoomKeyframeGenerator
             ? (float)((timestampMs - window.HoldEnd) / easeOutDurationMs)
             : 1f;
         outT = Math.Clamp(outT, 0f, 1f);
-        return window.ZoomLevel + (1f - window.ZoomLevel) * EasingFunctions.CubicEaseInOut(outT);
+        return window.ZoomLevel + (1f - window.ZoomLevel) * EvaluateZoomCurve(window.AnimationStyle, outT, entering: false);
+    }
+
+    internal static float EvaluateZoomCurve(ZoomAnimationStyle style, float t, bool entering)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+
+        return style switch
+        {
+            ZoomAnimationStyle.Snappy when entering => EasingFunctions.CubicEaseOut(t),
+            ZoomAnimationStyle.Snappy => EasingFunctions.CubicEaseIn(t),
+            _ => EasingFunctions.CubicEaseInOut(t),
+        };
+    }
+
+    internal static double ResolveTransitionDurationMs(ExportSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        if (settings.ZoomAnimationStyle == ZoomAnimationStyle.Instant)
+            return 0d;
+
+        double multiplier = settings.ZoomAnimationSpeedPreset switch
+        {
+            ZoomAnimationSpeedPreset.Fast => 0.6d,
+            ZoomAnimationSpeedPreset.Slow => 1.4d,
+            _ => 1.0d,
+        };
+
+        return Math.Max(0d, settings.ZoomTransitionDurationMs * multiplier);
     }
 
     private static (float X, float Y) InterpolateFocus(ZoomWindowData window, double timestampMs)
@@ -138,7 +167,7 @@ public sealed class ZoomKeyframeGenerator
         if (!settings.ZoomEnabled || clicks.Count == 0)
             return [];
 
-        float transitionMs = settings.ZoomTransitionDurationMs;
+        double transitionMs = ResolveTransitionDurationMs(settings);
         float holdMs = settings.ZoomHoldDurationMs;
 
         // Filter to press-down events only
@@ -168,6 +197,7 @@ public sealed class ZoomKeyframeGenerator
                 HoldEnd = clickTimelineMs + holdMs,
                 WindowEnd = clickTimelineMs + holdMs + transitionMs,
                 ZoomLevel = settings.ZoomLevel,
+                AnimationStyle = settings.ZoomAnimationStyle,
                 FocusPoints =
                 [
                     new ZoomFocusPoint(clickTimelineMs, click.X, click.Y)
