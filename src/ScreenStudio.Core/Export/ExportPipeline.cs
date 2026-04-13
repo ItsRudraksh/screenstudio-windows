@@ -77,7 +77,10 @@ public sealed class ExportPipeline
         var timelineMapper = new TimelineMapper(compiledTimeline);
 
         // 2. Build post-processors
-        var smoother = new CursorSmoother(session.CursorEvents, settings.CursorSmoothingTension);
+        var smoother = new CursorSmoother(
+            session.CursorEvents,
+            settings.CursorSmoothingTension,
+            settings.CursorSmoothingEnabled);
         var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
         var zoomer = new ZoomKeyframeGenerator(
             session.ClickEvents,

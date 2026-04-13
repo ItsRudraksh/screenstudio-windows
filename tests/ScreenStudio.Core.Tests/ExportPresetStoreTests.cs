@@ -55,6 +55,11 @@ public sealed class ExportPresetStoreTests
         Assert.Equal(settings.BackgroundKind, loaded.Settings.BackgroundKind);
         Assert.Equal(settings.BackgroundImagePath, loaded.Settings.BackgroundImagePath);
         Assert.Equal(settings.BackgroundImageFitMode, loaded.Settings.BackgroundImageFitMode);
+        Assert.Equal(settings.CursorSmoothingEnabled, loaded.Settings.CursorSmoothingEnabled);
+        Assert.Equal(settings.CursorScale, loaded.Settings.CursorScale);
+        Assert.Equal(settings.CustomCursorImagePath, loaded.Settings.CustomCursorImagePath);
+        Assert.Equal(settings.CustomCursorHotspot, loaded.Settings.CustomCursorHotspot);
+        Assert.Equal(settings.ClickIndicatorStyle, loaded.Settings.ClickIndicatorStyle);
         Assert.Equal(settings.MotionBlurMode, loaded.Settings.MotionBlurMode);
         Assert.Equal(settings.FocusRegion.Enabled, loaded.Settings.FocusRegion.Enabled);
         Assert.Equal(settings.FocusRegion.Left, loaded.Settings.FocusRegion.Left);
@@ -224,11 +229,16 @@ public sealed class ExportPresetStoreTests
         BackgroundImageFitMode = BackgroundImageFitMode.Fit,
         Padding = 96,
         CornerRadius = 18f,
+        CursorSmoothingEnabled = false,
+        CursorScale = 1.35f,
+        CustomCursorImagePath = @"C:\Images\cursor.png",
+        CustomCursorHotspot = CustomCursorHotspotMode.Center,
         ZoomEnabled = true,
         ZoomLevel = 1.8f,
         ZoomAnimationStyle = ZoomAnimationStyle.Snappy,
         ZoomAnimationSpeedPreset = ZoomAnimationSpeedPreset.Fast,
         ClickIndicatorEnabled = true,
+        ClickIndicatorStyle = ClickIndicatorStyle.Spotlight,
         CursorIdleHideEnabled = true,
         MotionBlurEnabled = true,
         MotionBlurMode = MotionBlurMode.Directional,

@@ -55,6 +55,7 @@ public sealed class FrameCompositor : IDisposable
     private readonly WebcamReactiveLayoutResolver _webcamLayoutResolver;
     private WebcamRenderer? _webcamRenderer;
     private readonly SKImage? _backgroundImage;
+    private readonly SKImage? _customCursorImage;
 
     // Pre-built paints (reused every frame — no per-frame allocations)
     private readonly SKPaint _shadowPaint;
@@ -135,6 +136,7 @@ public sealed class FrameCompositor : IDisposable
         _backgroundImage = settings.BackgroundKind == BackgroundKind.Image
             ? BackgroundImageCache.GetImage(settings.BackgroundImagePath)
             : null;
+        _customCursorImage = BackgroundImageCache.GetImage(settings.CustomCursorImagePath);
     }
 
     /// <summary>
@@ -436,14 +438,16 @@ public sealed class FrameCompositor : IDisposable
                 sourceCursorCanvasY,
                 cursor.CursorType,
                 _settings.CursorScale * _layoutPlan.ScreenScale,
-                cursor.Opacity);
+                cursor.Opacity,
+                _customCursorImage,
+                _settings.CustomCursorHotspot);
         }
 
         SKPoint? visibleCursorPoint = cursor.IsVisible && TryMapSourceToCanvas(cursor.SourceX, cursor.SourceY, out _, out _)
             ? GetVisibleCursorCanvasPoint(cursor.SourceX, cursor.SourceY, zoom)
             : null;
 
-        // Layer 6: Click indicator rings
+        // Layer 6: Click indicator overlays
         if (_settings.ClickIndicatorEnabled)
         {
             for (int i = 0; i < activeClicks.Length; i++)
@@ -452,8 +456,14 @@ public sealed class FrameCompositor : IDisposable
                 if (!TryMapSourceToCanvas(click.X, click.Y, out float cX, out float cY))
                     continue;
 
-                _clickRenderer.Draw(_canvas, cX, cY, click.Progress,
-                    _settings.ClickIndicatorColor, _settings.ClickIndicatorMaxRadius * _layoutPlan.ScreenScale);
+                _clickRenderer.Draw(
+                    _canvas,
+                    cX,
+                    cY,
+                    click.Progress,
+                    _settings.ClickIndicatorStyle,
+                    _settings.ClickIndicatorColor,
+                    _settings.ClickIndicatorMaxRadius * _layoutPlan.ScreenScale);
             }
         }
 

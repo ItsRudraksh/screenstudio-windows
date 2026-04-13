@@ -683,10 +683,67 @@
                     </StackPanel>
 
                     <StackPanel Spacing="6">
+                        <TextBlock Text="Click Style" />
+                        <ComboBox x:Name="ClickIndicatorStyleCombo"
+                                  SelectedIndex="0"
+                                  SelectionChanged="OnSettingChanged">
+                            <x:String>Ring</x:String>
+                            <x:String>Ripple</x:String>
+                            <x:String>Spotlight</x:String>
+                        </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Cursor Size" />
+                        <Slider x:Name="CursorScaleSlider"
+                                Minimum="0.5" Maximum="2.5" Value="1"
+                                StepFrequency="0.05"
+                                ValueChanged="OnSettingChanged" />
+                        <TextBlock x:Name="CursorScaleValueText"
+                                   Text="1.0x"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FontSize="12" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Cursor Smoothing" />
+                        <ToggleSwitch x:Name="CursorSmoothingToggle"
+                                      IsOn="True"
+                                      Toggled="OnSettingChanged" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
                         <TextBlock Text="Hide Cursor When Idle" />
                         <ToggleSwitch x:Name="CursorIdleHideToggle"
                                       IsOn="True"
                                       Toggled="OnSettingChanged" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Custom Cursor Image" />
+                        <TextBox x:Name="CustomCursorImagePathTextBox"
+                                 Header="Selected Image"
+                                 IsReadOnly="True"
+                                 PlaceholderText="Uses built-in vector cursor when empty" />
+                        <Grid ColumnDefinitions="Auto,Auto,*"
+                              ColumnSpacing="8">
+                            <Button x:Name="SelectCustomCursorButton"
+                                    Content="Browse..."
+                                    Click="OnSelectCustomCursorClick" />
+                            <Button x:Name="ClearCustomCursorButton"
+                                    Grid.Column="1"
+                                    Content="Clear"
+                                    Click="OnClearCustomCursorClick" />
+                        </Grid>
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Cursor Hotspot" />
+                            <ComboBox x:Name="CustomCursorHotspotCombo"
+                                      SelectedIndex="0"
+                                      SelectionChanged="OnSettingChanged">
+                                <x:String>Top-left</x:String>
+                                <x:String>Center</x:String>
+                            </ComboBox>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Motion Blur -->

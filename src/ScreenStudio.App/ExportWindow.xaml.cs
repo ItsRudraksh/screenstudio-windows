@@ -789,6 +789,27 @@ public sealed partial class ExportWindow : Window
     private void OnClearBackgroundImageClick(object sender, RoutedEventArgs e)
         => ApplyBackgroundImageSelection(null, enableImageBackground: false);
 
+    private async void OnSelectCustomCursorClick(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        InitializePicker(picker);
+        picker.SuggestedStartLocation = PickerLocationId.PicturesLibrary;
+        picker.FileTypeFilter.Add(".png");
+        picker.FileTypeFilter.Add(".jpg");
+        picker.FileTypeFilter.Add(".jpeg");
+        picker.FileTypeFilter.Add(".bmp");
+        picker.FileTypeFilter.Add(".webp");
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+            return;
+
+        ApplyCustomCursorSelection(file.Path);
+    }
+
+    private void OnClearCustomCursorClick(object sender, RoutedEventArgs e)
+        => ApplyCustomCursorSelection(null);
+
     private async void OnExportReusablePresetClick(object sender, RoutedEventArgs e)
     {
         if (_selectedReusablePresetId is null)
@@ -1044,6 +1065,12 @@ public sealed partial class ExportWindow : Window
             : BackgroundImageFitMode.Fill;
         _currentSettings.Padding = (int)PaddingSlider.Value;
         _currentSettings.CornerRadius = (float)CornerRadiusSlider.Value;
+        _currentSettings.CursorScale = (float)CursorScaleSlider.Value;
+        _currentSettings.CursorSmoothingEnabled = CursorSmoothingToggle.IsOn;
+        _currentSettings.CustomCursorImagePath = string.IsNullOrWhiteSpace(CustomCursorImagePathTextBox.Text)
+            ? null
+            : CustomCursorImagePathTextBox.Text.Trim();
+        _currentSettings.CustomCursorHotspot = (CustomCursorHotspotMode)CustomCursorHotspotCombo.SelectedIndex;
         _currentSettings.ZoomEnabled = ZoomToggle.IsOn;
         _currentSettings.ZoomLevel = (float)ZoomLevelSlider.Value;
         _currentSettings.ZoomAnimationStyle = (ZoomAnimationStyle)ZoomAnimationStyleCombo.SelectedIndex;
@@ -1069,6 +1096,7 @@ public sealed partial class ExportWindow : Window
         _currentSettings.ContentMask.Height = (float)(ContentMaskHeightSlider.Value / 100.0);
         _currentSettings.ContentMask.Opacity = (float)(ContentMaskOpacitySlider.Value / 100.0);
         _currentSettings.ClickIndicatorEnabled = ClickIndicatorToggle.IsOn;
+        _currentSettings.ClickIndicatorStyle = (ClickIndicatorStyle)ClickIndicatorStyleCombo.SelectedIndex;
         _currentSettings.CursorIdleHideEnabled = CursorIdleHideToggle.IsOn;
         _currentSettings.MotionBlurEnabled = MotionBlurToggle.IsOn;
         _currentSettings.MotionBlurMode = (MotionBlurMode)MotionBlurModeCombo.SelectedIndex;
@@ -1143,6 +1171,10 @@ public sealed partial class ExportWindow : Window
             BackgroundImageFitCombo.SelectedIndex = _currentSettings.BackgroundImageFitMode == BackgroundImageFitMode.Fit ? 1 : 0;
             PaddingSlider.Value = _currentSettings.Padding;
             CornerRadiusSlider.Value = _currentSettings.CornerRadius;
+            CursorScaleSlider.Value = Math.Clamp(_currentSettings.CursorScale, CursorScaleSlider.Minimum, CursorScaleSlider.Maximum);
+            CursorSmoothingToggle.IsOn = _currentSettings.CursorSmoothingEnabled;
+            CustomCursorImagePathTextBox.Text = _currentSettings.CustomCursorImagePath ?? string.Empty;
+            CustomCursorHotspotCombo.SelectedIndex = (int)_currentSettings.CustomCursorHotspot;
             ZoomToggle.IsOn = _currentSettings.ZoomEnabled;
             ZoomLevelSlider.Value = _currentSettings.ZoomLevel;
             ZoomAnimationStyleCombo.SelectedIndex = (int)_currentSettings.ZoomAnimationStyle;
@@ -1169,6 +1201,7 @@ public sealed partial class ExportWindow : Window
             ContentMaskHeightSlider.Value = Math.Clamp(_currentSettings.ContentMask.Height * 100.0, ContentMaskHeightSlider.Minimum, ContentMaskHeightSlider.Maximum);
             ContentMaskOpacitySlider.Value = Math.Clamp(_currentSettings.ContentMask.Opacity * 100.0, ContentMaskOpacitySlider.Minimum, ContentMaskOpacitySlider.Maximum);
             ClickIndicatorToggle.IsOn = _currentSettings.ClickIndicatorEnabled;
+            ClickIndicatorStyleCombo.SelectedIndex = (int)_currentSettings.ClickIndicatorStyle;
             CursorIdleHideToggle.IsOn = _currentSettings.CursorIdleHideEnabled;
             MotionBlurToggle.IsOn = _currentSettings.MotionBlurEnabled;
             MotionBlurModeCombo.SelectedIndex = (int)_currentSettings.MotionBlurMode;
@@ -2279,6 +2312,7 @@ public sealed partial class ExportWindow : Window
             BackgroundColorTextBox.Header = "Hex Color";
         PaddingValueText.Text = $"{(int)PaddingSlider.Value} px";
         CornerValueText.Text = $"{(int)CornerRadiusSlider.Value} px";
+        CursorScaleValueText.Text = $"{CursorScaleSlider.Value:F1}x";
         ZoomValueText.Text = $"{ZoomLevelSlider.Value:F1}x";
         ZoomAnimationStyleCombo.IsEnabled = ZoomToggle.IsOn;
         ZoomAnimationSpeedCombo.IsEnabled = ZoomToggle.IsOn;
@@ -2294,6 +2328,9 @@ public sealed partial class ExportWindow : Window
         ContentMaskHeightValueText.Text = $"{ContentMaskHeightSlider.Value:F0}%";
         ContentMaskOpacityValueText.Text = $"{ContentMaskOpacitySlider.Value:F0}%";
         BitrateValueText.Text = $"{(int)BitrateSlider.Value} Mbps";
+        ClickIndicatorStyleCombo.IsEnabled = ClickIndicatorToggle.IsOn;
+        ClearCustomCursorButton.IsEnabled = !string.IsNullOrWhiteSpace(CustomCursorImagePathTextBox.Text);
+        CustomCursorHotspotCombo.IsEnabled = !string.IsNullOrWhiteSpace(CustomCursorImagePathTextBox.Text);
         MotionBlurModeCombo.IsEnabled = MotionBlurToggle.IsOn;
         MotionBlurIntensitySlider.IsEnabled = MotionBlurToggle.IsOn;
         MotionBlurValueText.Text = $"{MotionBlurIntensitySlider.Value * 100:F0}%";
@@ -2482,6 +2519,26 @@ public sealed partial class ExportWindow : Window
         RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
+    private void ApplyCustomCursorSelection(string? path)
+    {
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            CustomCursorImagePathTextBox.Text = path ?? string.Empty;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
     private static string SanitizeFileName(string value)
     {
         char[] invalidChars = Path.GetInvalidFileNameChars();
@@ -2592,6 +2649,12 @@ public sealed partial class ExportWindow : Window
         => ReferenceEquals(sender, BackgroundColorTextBox)
         || ReferenceEquals(sender, BackgroundImageToggle)
         || ReferenceEquals(sender, BackgroundImageFitCombo)
+        || ReferenceEquals(sender, CursorScaleSlider)
+        || ReferenceEquals(sender, CursorSmoothingToggle)
+        || ReferenceEquals(sender, ClickIndicatorToggle)
+        || ReferenceEquals(sender, ClickIndicatorStyleCombo)
+        || ReferenceEquals(sender, CursorIdleHideToggle)
+        || ReferenceEquals(sender, CustomCursorHotspotCombo)
         || ReferenceEquals(sender, ZoomToggle)
         || ReferenceEquals(sender, ZoomLevelSlider)
         || ReferenceEquals(sender, ZoomAnimationStyleCombo)

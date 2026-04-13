@@ -12,11 +12,13 @@ public readonly record struct CursorPoint(double TimestampMs, float X, float Y, 
 public sealed class CursorSmoother
 {
     private readonly CursorPoint[] _points;  // sorted by timestamp
+    private readonly bool _enabled;
     private readonly float _tension;
 
-    public CursorSmoother(CursorPoint[] points, float tension = 0.5f)
+    public CursorSmoother(CursorPoint[] points, float tension = 0.5f, bool enabled = true)
     {
         _points = points.OrderBy(p => p.TimestampMs).ToArray();
+        _enabled = enabled;
         _tension = Math.Clamp(tension, 0f, 1f);
     }
 
@@ -37,6 +39,9 @@ public sealed class CursorSmoother
             return (_points[0].X, _points[0].Y, _points[0].CursorType);
         if (timestampMs >= _points[^1].TimestampMs)
             return (_points[^1].X, _points[^1].Y, _points[^1].CursorType);
+
+        if (!_enabled)
+            return GetRawPosition(timestampMs);
 
         // Binary search for the segment containing timestampMs
         int lo = 0, hi = _points.Length - 2;
@@ -77,6 +82,29 @@ public sealed class CursorSmoother
         return (x, y, cursorType);
     }
 
+    private (float X, float Y, string CursorType) GetRawPosition(double timestampMs)
+    {
+        int lo = 0;
+        int hi = _points.Length - 1;
+        int result = 0;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) / 2);
+            if (_points[mid].TimestampMs <= timestampMs)
+            {
+                result = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        CursorPoint point = _points[result];
+        return (point.X, point.Y, point.CursorType ?? "arrow");
+    }
+
     /// <summary>
     /// Catmull-Rom interpolation for a single axis.
     /// The tension parameter scales the tangent magnitude:
@@ -102,10 +130,10 @@ public sealed class CursorSmoother
     /// <summary>
     /// Loads cursor_events.json and constructs a CursorSmoother.
     /// </summary>
-    public static CursorSmoother LoadFromFile(string cursorEventsJsonPath, float tension = 0.5f)
+    public static CursorSmoother LoadFromFile(string cursorEventsJsonPath, float tension = 0.5f, bool enabled = true)
     {
         if (!File.Exists(cursorEventsJsonPath))
-            return new CursorSmoother(Array.Empty<CursorPoint>(), tension);
+            return new CursorSmoother(Array.Empty<CursorPoint>(), tension, enabled);
 
         string json = File.ReadAllText(cursorEventsJsonPath);
         var rawPoints = JsonSerializer.Deserialize<CursorEventJson[]>(json, JsonOptions)
@@ -115,7 +143,7 @@ public sealed class CursorSmoother
             .Select(p => new CursorPoint(p.TimestampMs, p.X, p.Y, p.CursorType ?? "arrow"))
             .ToArray();
 
-        return new CursorSmoother(points, tension);
+        return new CursorSmoother(points, tension, enabled);
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
