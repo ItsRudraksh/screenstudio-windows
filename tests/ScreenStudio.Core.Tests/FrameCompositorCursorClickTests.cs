@@ -29,6 +29,23 @@ public sealed class FrameCompositorCursorClickTests
     }
 
     [Fact]
+    public void ComposeFrame_ClickIndicator_RendersWhenCursorIsHidden()
+    {
+        var settings = CreateBaseSettings();
+        settings.ClickIndicatorEnabled = true;
+        settings.ClickIndicatorStyle = ClickIndicatorStyle.Ring;
+
+        using var compositor = new FrameCompositor(100, 100, settings);
+        byte[] output = RenderFrame(
+            compositor,
+            new CursorPresentationState(50, 50, "arrow", 0f, false),
+            new[] { new ClickIndicatorState(50, 50, 0.4f) });
+
+        int highlightedPixels = CountPixels(output, compositor.CanvasWidth, 20, 20, 60, 60, pixel => pixel.R > 40 && pixel.A > 0);
+        Assert.True(highlightedPixels > 10, $"Expected click indicator pixels while cursor is hidden, got {highlightedPixels}.");
+    }
+
+    [Fact]
     public void ComposeFrame_CustomCursorImage_RendersProvidedAsset()
     {
         using var temp = new TemporaryDirectory();

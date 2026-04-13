@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Models;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.PostProcessing;
 
 namespace ScreenStudio.Core.Tests;
@@ -17,10 +18,17 @@ public class CursorPresentationTests
         => CreateResolver(null, points);
 
     private static CursorPresentationResolver CreateResolver(ExportSettings? settings, params CursorPoint[] points)
+        => CreateResolver(settings, null, points);
+
+    private static CursorPresentationResolver CreateResolver(
+        ExportSettings? settings,
+        CursorVisibilityDocument? cursorVisibility,
+        params CursorPoint[] points)
     {
         settings ??= MakeSettings();
         var smoother = new CursorSmoother(points, settings.CursorSmoothingTension, settings.CursorSmoothingEnabled);
-        return new CursorPresentationResolver(points, smoother, settings);
+        CursorVisibilityTimelineResolver? resolver = cursorVisibility is null ? null : new CursorVisibilityTimelineResolver(cursorVisibility);
+        return new CursorPresentationResolver(points, smoother, settings, resolver);
     }
 
     [Fact]
@@ -127,5 +135,60 @@ public class CursorPresentationTests
         Assert.Equal(1f, resolver.Resolve(1100).Opacity);
         Assert.InRange(resolver.Resolve(1290).Opacity, 0.3f, 0.7f);
         Assert.Equal(0f, resolver.Resolve(1500).Opacity);
+    }
+
+    [Fact]
+    public void Resolve_HiddenRange_OverridesIdleShow()
+    {
+        var resolver = CreateResolver(
+            MakeSettings(),
+            new CursorVisibilityDocument
+            {
+                SourceDurationMs = 5_000,
+                EditedDurationMs = 5_000,
+                Ranges =
+                [
+                    new CursorVisibilityRange
+                    {
+                        Id = "hidden",
+                        EditedStartMs = 1_000,
+                        EditedEndMs = 2_000,
+                    },
+                ],
+            },
+            new CursorPoint(0, 100, 200, "arrow"),
+            new CursorPoint(500, 130, 230, "arrow"));
+
+        var state = resolver.Resolve(500, 1_500);
+
+        Assert.False(state.IsVisible);
+        Assert.Equal(0f, state.Opacity);
+    }
+
+    [Fact]
+    public void Resolve_OutsideHiddenRange_PreservesIdleHideBehavior()
+    {
+        var resolver = CreateResolver(
+            MakeSettings(),
+            new CursorVisibilityDocument
+            {
+                SourceDurationMs = 5_000,
+                EditedDurationMs = 5_000,
+                Ranges =
+                [
+                    new CursorVisibilityRange
+                    {
+                        Id = "hidden",
+                        EditedStartMs = 1_000,
+                        EditedEndMs = 2_000,
+                    },
+                ],
+            },
+            new CursorPoint(0, 100, 200, "arrow"),
+            new CursorPoint(500, 100, 200, "arrow"),
+            new CursorPoint(1_000, 100, 200, "arrow"));
+
+        Assert.Equal(1f, resolver.Resolve(1_100, 900).Opacity);
+        Assert.Equal(0f, resolver.Resolve(1_500, 2_500).Opacity);
     }
 }

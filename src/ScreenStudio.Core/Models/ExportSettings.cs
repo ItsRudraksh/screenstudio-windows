@@ -88,6 +88,11 @@ public sealed class ExportSettings
     public bool MicrophoneAudioEnabled { get; set; } = true;
     public float SystemAudioGain { get; set; } = 1.0f;                // 0.0 – 2.0
     public float MicrophoneAudioGain { get; set; } = 1.0f;            // 0.0 – 2.0
+    public bool BackgroundMusicEnabled { get; set; } = false;
+    public string? BackgroundMusicPath { get; set; }
+    public float BackgroundMusicGain { get; set; } = 1.0f;            // 0.0 – 2.0
+    public bool ClickSoundsEnabled { get; set; } = false;
+    public float ClickSoundGain { get; set; } = 1.0f;                 // 0.0 – 2.0
     public AudioPolishMode AudioPolishMode { get; set; } = AudioPolishMode.Balanced;
 
     // ── Output ──
@@ -161,6 +166,11 @@ public sealed class ExportSettings
         MicrophoneAudioEnabled = MicrophoneAudioEnabled,
         SystemAudioGain = SystemAudioGain,
         MicrophoneAudioGain = MicrophoneAudioGain,
+        BackgroundMusicEnabled = BackgroundMusicEnabled,
+        BackgroundMusicPath = BackgroundMusicPath,
+        BackgroundMusicGain = BackgroundMusicGain,
+        ClickSoundsEnabled = ClickSoundsEnabled,
+        ClickSoundGain = ClickSoundGain,
         AudioPolishMode = AudioPolishMode,
         OutputLayoutPreset = OutputLayoutPreset,
         PlatformExportPreset = PlatformExportPreset,

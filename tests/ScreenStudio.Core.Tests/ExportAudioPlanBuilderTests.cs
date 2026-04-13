@@ -41,6 +41,7 @@ public class ExportAudioPlanBuilderTests
         Assert.Equal("system.wav", plan.Inputs[0].Path);
         Assert.Equal("sys_gain", plan.FinalLabel);
         Assert.Contains("volume=1.5", plan.FilterComplex);
+        Assert.Equal(AudioInputTimingMode.SourceTimeline, plan.Inputs[0].TimingMode);
     }
 
     [Fact]
@@ -60,7 +61,150 @@ public class ExportAudioPlanBuilderTests
         Assert.Contains("loudnorm=I=-16:LRA=11:TP=-1.5", plan.FilterComplex);
     }
 
-    private static RecordingSessionData CreateSessionData(string? systemAudioPath, string? micAudioPath)
+    [Fact]
+    public void Build_BackgroundMusicEnabled_AddsLoopingEditedTimelineInput()
+    {
+        string musicPath = CreateTempAudioFile();
+        try
+        {
+            var plan = AudioExportPlanBuilder.Build(
+                CreateSessionData(systemAudioPath: null, micAudioPath: null),
+                CreateTimeline(),
+                new ExportSettings
+                {
+                    BackgroundMusicEnabled = true,
+                    BackgroundMusicPath = musicPath,
+                    BackgroundMusicGain = 0.7f,
+                });
+
+            Assert.True(plan.HasAudio);
+            Assert.Single(plan.Inputs);
+            Assert.Equal(AudioInputTimingMode.EditedTimelineLooping, plan.Inputs[0].TimingMode);
+            Assert.True(plan.Inputs[0].LoopEnabled);
+            Assert.Equal("bgm_gain", plan.FinalLabel);
+            Assert.Contains("[1:a]atrim=start=0:end=5", plan.FilterComplex);
+        }
+        finally
+        {
+            File.Delete(musicPath);
+        }
+    }
+
+    [Fact]
+    public void Build_ClickSoundsEnabled_MapsOnlyDownEventsInRetainedRegions()
+    {
+        string clickPath = CreateTempAudioFile();
+        try
+        {
+            var session = CreateSessionData(
+                systemAudioPath: null,
+                micAudioPath: null,
+                clickEvents:
+                [
+                    new ScreenStudio.Core.PostProcessing.ClickEventData(10, 10, "left", true, 500),
+                    new ScreenStudio.Core.PostProcessing.ClickEventData(10, 10, "left", false, 520),
+                    new ScreenStudio.Core.PostProcessing.ClickEventData(10, 10, "left", true, 2_500),
+                    new ScreenStudio.Core.PostProcessing.ClickEventData(10, 10, "left", true, 4_500),
+                ]);
+
+            var timeline = TimelineValidator.Compile(new TimelineEditDocument
+            {
+                SourceDurationMs = 5_000,
+                Segments =
+                [
+                    new TimelineSegment { SourceStartMs = 0, SourceEndMs = 1_000, SpeedFactor = 1.0 },
+                    new TimelineSegment { SourceStartMs = 4_000, SourceEndMs = 5_000, SpeedFactor = 2.0 },
+                ],
+            });
+
+            var plan = AudioExportPlanBuilder.Build(
+                session,
+                timeline,
+                new ExportSettings
+                {
+                    ClickSoundsEnabled = true,
+                    ClickSoundGain = 1.4f,
+                },
+                clickPath);
+
+            Assert.True(plan.HasAudio);
+            var clickInput = Assert.Single(plan.Inputs);
+            Assert.Equal(AudioInputTimingMode.EditedTimelineOneShot, clickInput.TimingMode);
+            Assert.Equal(2, clickInput.TriggerOffsetsMs!.Count);
+            Assert.Equal(500, clickInput.TriggerOffsetsMs[0], 3);
+            Assert.Equal(1_250, clickInput.TriggerOffsetsMs[1], 3);
+            Assert.Contains("[click_out]volume=1.4[click_gain]", plan.FilterComplex);
+        }
+        finally
+        {
+            File.Delete(clickPath);
+        }
+    }
+
+    [Fact]
+    public void Build_MissingBackgroundMusic_SoftFailsWithWarning()
+    {
+        var plan = AudioExportPlanBuilder.Build(
+            CreateSessionData(systemAudioPath: "system.wav", micAudioPath: null),
+            CreateTimeline(),
+            new ExportSettings
+            {
+                SystemAudioEnabled = true,
+                BackgroundMusicEnabled = true,
+                BackgroundMusicPath = @"C:\missing-audio-file.wav",
+            });
+
+        Assert.True(plan.HasAudio);
+        Assert.Single(plan.Inputs);
+        Assert.NotEmpty(plan.Warnings!);
+        Assert.Contains("Background music was skipped", plan.Warnings![0]);
+    }
+
+    [Fact]
+    public void Build_MusicOnlyAndClickOnlyPlans_ReportAudio()
+    {
+        string tempPath = CreateTempAudioFile();
+        try
+        {
+            var musicOnly = AudioExportPlanBuilder.Build(
+                CreateSessionData(systemAudioPath: null, micAudioPath: null),
+                CreateTimeline(),
+                new ExportSettings
+                {
+                    BackgroundMusicEnabled = true,
+                    BackgroundMusicPath = tempPath,
+                });
+
+            var clickSession = CreateSessionData(
+                systemAudioPath: null,
+                micAudioPath: null,
+                clickEvents:
+                [
+                    new ScreenStudio.Core.PostProcessing.ClickEventData(10, 10, "left", true, 500),
+                ]);
+
+            var clickOnly = AudioExportPlanBuilder.Build(
+                clickSession,
+                CreateTimeline(),
+                new ExportSettings
+                {
+                    ClickSoundsEnabled = true,
+                },
+                tempPath);
+
+            Assert.True(musicOnly.HasAudio);
+            Assert.True(clickOnly.HasAudio);
+        }
+        finally
+        {
+            File.Delete(tempPath);
+        }
+    }
+
+    private static RecordingSessionData CreateSessionData(
+        string? systemAudioPath,
+        string? micAudioPath,
+        ScreenStudio.Core.PostProcessing.ClickEventData[]? clickEvents = null)
         => new()
         {
             SessionDir = "session",
@@ -78,11 +222,19 @@ public class ExportAudioPlanBuilderTests
             TimelineEdits = TimelineEditDocument.CreateDefault(5_000),
             ManualZoom = ManualZoomDocument.CreateDefault(5_000),
             WebcamLayout = WebcamLayoutDocument.CreateDefault(5_000, 5_000),
+            CursorVisibility = CursorVisibilityDocument.CreateDefault(5_000, 5_000),
             CursorEvents = Array.Empty<ScreenStudio.Core.PostProcessing.CursorPoint>(),
-            ClickEvents = Array.Empty<ScreenStudio.Core.PostProcessing.ClickEventData>(),
+            ClickEvents = clickEvents ?? Array.Empty<ScreenStudio.Core.PostProcessing.ClickEventData>(),
             KeyboardEvents = Array.Empty<KeyboardEventData>(),
         };
 
     private static CompiledTimeline CreateTimeline()
         => TimelineValidator.Compile(TimelineEditDocument.CreateDefault(5_000));
+
+    private static string CreateTempAudioFile()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.wav");
+        File.WriteAllBytes(path, [0x52, 0x49, 0x46, 0x46]);
+        return path;
+    }
 }

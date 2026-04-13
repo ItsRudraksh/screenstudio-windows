@@ -128,6 +128,66 @@ public sealed class ManualZoomIntegrationTests
     }
 
     [Fact]
+    public void SessionLoader_LoadsCursorVisibilityDefaultWithEditedTimelineDuration_WhenTimelineIsSlowed()
+    {
+        using var temp = new TemporarySessionDirectory();
+        WriteMinimalSession(temp.Path, durationMs: 10_000);
+
+        var timeline = new TimelineEditDocument
+        {
+            SourceDurationMs = 10_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 4_000, SpeedFactor = 1.0 },
+                new TimelineSegment { SourceStartMs = 4_000, SourceEndMs = 10_000, SpeedFactor = 0.5 },
+            ],
+        };
+        timeline.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.Equal(10_000, loaded.CursorVisibility.SourceDurationMs, 3);
+        Assert.Equal(16_000, loaded.CursorVisibility.EditedDurationMs, 3);
+        Assert.Empty(loaded.CursorVisibility.Ranges);
+    }
+
+    [Fact]
+    public void CursorVisibilityRebase_DropsOutOfRangeRanges_AndRemainsValid()
+    {
+        var document = new CursorVisibilityDocument
+        {
+            SourceDurationMs = 12_000,
+            EditedDurationMs = 12_000,
+            Ranges =
+            [
+                new CursorVisibilityRange
+                {
+                    Id = "keep",
+                    EditedStartMs = 3_000,
+                    EditedEndMs = 4_500,
+                    Enabled = true,
+                },
+                new CursorVisibilityRange
+                {
+                    Id = "drop",
+                    EditedStartMs = 10_000,
+                    EditedEndMs = 12_000,
+                    Enabled = true,
+                },
+            ],
+        };
+
+        CursorVisibilityDocument rebased = CursorVisibilityEditOperations.RebaseEditedDuration(document, 5_000);
+        CursorVisibilityDocument normalized = CursorVisibilityValidator.Normalize(rebased);
+
+        Assert.Single(normalized.Ranges);
+        Assert.Equal("keep", normalized.Ranges[0].Id);
+        Assert.Equal(3_000, normalized.Ranges[0].EditedStartMs, 3);
+        Assert.Equal(4_500, normalized.Ranges[0].EditedEndMs, 3);
+        Assert.Equal(5_000, normalized.EditedDurationMs, 3);
+    }
+
+    [Fact]
     public void WebcamLayoutRebase_DropsOutOfRangeEvents_AndRemainsValid()
     {
         var document = new WebcamLayoutDocument

@@ -81,7 +81,8 @@ public sealed class ExportPipeline
             session.CursorEvents,
             settings.CursorSmoothingTension,
             settings.CursorSmoothingEnabled);
-        var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
+        var cursorVisibilityResolver = new CursorVisibilityTimelineResolver(session.CursorVisibility);
+        var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings, cursorVisibilityResolver);
         var zoomer = new ZoomKeyframeGenerator(
             session.ClickEvents,
             session.ManualZoom,
@@ -152,7 +153,7 @@ public sealed class ExportPipeline
         }
         else
         {
-            await MuxAudioVideoAsync(tempVideoPath, session, outputPath, compiledTimeline, settings, ct);
+            await MuxAudioVideoAsync(tempVideoPath, session, outputPath, compiledTimeline, settings, statusProgress, ct);
         }
 
         progress?.Report(0.98);
@@ -324,7 +325,7 @@ public sealed class ExportPipeline
                 if (hasWebcam && webcamCursor != null)
                     webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - webcamStartOffsetMs));
 
-                var cursorState = cursorPresentation.Resolve(sourceSessionMs);
+                var cursorState = cursorPresentation.Resolve(sourceSessionMs, editedMs);
                 var zoomState = zoomer.GetZoomState(editedMs);
                 var activeClicks = GetActiveClickIndicators(
                     session.ClickEvents,
@@ -507,36 +508,48 @@ public sealed class ExportPipeline
         string outputPath,
         CompiledTimeline timeline,
         ExportSettings settings,
+        IProgress<ExportStatusUpdate>? statusProgress,
         CancellationToken ct)
     {
-        string ffmpegPath = Path.Combine(
-            AppContext.BaseDirectory, "Assets", "ffmpeg", "ffmpeg.exe");
-
+        string ffmpegPath = ResolveFfmpegPath();
         var audioPlan = AudioExportPlanBuilder.Build(session, timeline, settings);
+        if (audioPlan.Warnings is { Count: > 0 })
+        {
+            statusProgress?.Report(new(string.Join(" ", audioPlan.Warnings), string.Empty));
+        }
 
-        string args;
+        string args = BuildMuxArguments(videoPath, outputPath, audioPlan);
+        await RunFfmpegAsync(ffmpegPath, args, ct);
+    }
+
+    internal static string BuildMuxArguments(
+        string videoPath,
+        string outputPath,
+        AudioExportPlan audioPlan)
+    {
+        ArgumentNullException.ThrowIfNull(videoPath);
+        ArgumentNullException.ThrowIfNull(outputPath);
+        ArgumentNullException.ThrowIfNull(audioPlan);
 
         if (!audioPlan.HasAudio)
-        {
-            // Video only — just copy
-            args = $"-y -i \"{videoPath}\" -c:v copy \"{outputPath}\"";
-        }
-        else
-        {
-            var sb = new StringBuilder("-y ");
-            sb.Append($"-i \"{videoPath}\" ");
+            return $"-y -i \"{videoPath}\" -c:v copy \"{outputPath}\"";
 
-            foreach (var input in audioPlan.Inputs)
-                sb.Append($"-i \"{input.Path}\" ");
+        var sb = new StringBuilder("-y ");
+        sb.Append($"-i \"{videoPath}\" ");
 
-            sb.Append($"-filter_complex \"{audioPlan.FilterComplex}\" ");
-            sb.Append($"-map 0:v -map \"[{audioPlan.FinalLabel}]\" ");
-            sb.Append("-c:v copy -c:a aac -b:a 192k -movflags +faststart ");
-            sb.Append($"\"{outputPath}\"");
-            args = sb.ToString();
+        foreach (var input in audioPlan.Inputs)
+        {
+            if (input.LoopEnabled)
+                sb.Append("-stream_loop -1 ");
+
+            sb.Append($"-i \"{input.Path}\" ");
         }
 
-        await RunFfmpegAsync(ffmpegPath, args, ct);
+        sb.Append($"-filter_complex \"{audioPlan.FilterComplex}\" ");
+        sb.Append($"-map 0:v -map \"[{audioPlan.FinalLabel}]\" ");
+        sb.Append("-c:v copy -c:a aac -b:a 192k -movflags +faststart ");
+        sb.Append($"\"{outputPath}\"");
+        return sb.ToString();
     }
 
     private static async Task ExportGifAsync(

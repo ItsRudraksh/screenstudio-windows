@@ -48,6 +48,14 @@ public sealed partial class ExportWindow : Window
         ResizeEnd,
     }
 
+    private enum CursorVisibilityTimelineDragMode
+    {
+        None,
+        Move,
+        ResizeStart,
+        ResizeEnd,
+    }
+
     private enum CropOverlayDragMode
     {
         None,
@@ -80,11 +88,13 @@ public sealed partial class ExportWindow : Window
     private bool _isReusablePresetDirty;
     private bool _isManualZoomUiUpdating;
     private bool _isWebcamLayoutUiUpdating;
+    private bool _isCursorVisibilityUiUpdating;
     private double? _pendingPlaybackEditedMs;
     private double _playbackStartEditedMs;
     private long _previewStateVersion;
     private string? _selectedManualZoomRegionId;
     private string? _selectedWebcamLayoutEventId;
+    private string? _selectedCursorVisibilityRangeId;
     private string? _selectedReusablePresetId;
     private string? _sessionLoadError;
     private bool _isManualZoomTimelineDragging;
@@ -103,6 +113,14 @@ public sealed partial class ExportWindow : Window
     private double _webcamLayoutTimelineDragOriginalEndMs;
     private double? _webcamLayoutTimelinePreviewStartMs;
     private double? _webcamLayoutTimelinePreviewEndMs;
+    private bool _isCursorVisibilityTimelineDragging;
+    private string? _cursorVisibilityTimelineDragRangeId;
+    private CursorVisibilityTimelineDragMode _cursorVisibilityTimelineDragMode;
+    private Point _cursorVisibilityTimelineDragStartPoint;
+    private double _cursorVisibilityTimelineDragOriginalStartMs;
+    private double _cursorVisibilityTimelineDragOriginalEndMs;
+    private double? _cursorVisibilityTimelinePreviewStartMs;
+    private double? _cursorVisibilityTimelinePreviewEndMs;
     private bool _isManualZoomOverlayDragging;
     private ManualZoomOverlayDragMode _manualZoomOverlayDragMode;
     private Point _manualZoomOverlayDragStartPoint;
@@ -118,6 +136,7 @@ public sealed partial class ExportWindow : Window
 
     private readonly record struct ManualZoomTimelineInteraction(string RegionId, ManualZoomTimelineDragMode Mode);
     private readonly record struct WebcamLayoutTimelineInteraction(string EventId, WebcamLayoutTimelineDragMode Mode);
+    private readonly record struct CursorVisibilityTimelineInteraction(string RangeId, CursorVisibilityTimelineDragMode Mode);
     private readonly record struct ManualZoomPreviewLayout(double OffsetX, double OffsetY, double Width, double Height);
 
     public ExportWindow(string sessionDir)
@@ -149,6 +168,7 @@ public sealed partial class ExportWindow : Window
             RefreshAudioUi();
             RefreshManualZoomUi();
             RefreshWebcamLayoutUi();
+            RefreshCursorVisibilityUi();
         }
         catch (Exception ex)
         {
@@ -440,6 +460,9 @@ public sealed partial class ExportWindow : Window
     private async void OnAddWebcamLayoutEventClick(object sender, RoutedEventArgs e)
         => await AddWebcamLayoutEventAsync();
 
+    private async void OnAddCursorVisibilityRangeClick(object sender, RoutedEventArgs e)
+        => await AddCursorVisibilityRangeAsync();
+
     private async void OnDeleteWebcamLayoutEventClick(object sender, RoutedEventArgs e)
     {
         if (_selectedWebcamLayoutEventId is null)
@@ -456,6 +479,24 @@ public sealed partial class ExportWindow : Window
         await ApplyWebcamLayoutEditAsync(
             WebcamLayoutEditOperations.ClearEvents,
             "Webcam layout events cleared.");
+    }
+
+    private async void OnDeleteCursorVisibilityRangeClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedCursorVisibilityRangeId is null)
+            return;
+
+        string selectedId = _selectedCursorVisibilityRangeId;
+        await ApplyCursorVisibilityEditAsync(
+            document => CursorVisibilityEditOperations.DeleteRange(document, selectedId),
+            "Cursor visibility range deleted.");
+    }
+
+    private async void OnClearCursorVisibilityRangesClick(object sender, RoutedEventArgs e)
+    {
+        await ApplyCursorVisibilityEditAsync(
+            CursorVisibilityEditOperations.ClearRanges,
+            "Cursor visibility ranges cleared.");
     }
 
     private async void OnWebcamLayoutTimingChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -487,8 +528,26 @@ public sealed partial class ExportWindow : Window
             selectedId);
     }
 
+    private async void OnCursorVisibilityTimingChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isCursorVisibilityUiUpdating || _selectedCursorVisibilityRangeId is null)
+            return;
+
+        string selectedId = _selectedCursorVisibilityRangeId;
+        double requestedStartMs = Math.Min(CursorVisibilityStartBox.Value, CursorVisibilityEndBox.Value) * 1000.0;
+        double requestedEndMs = Math.Max(CursorVisibilityStartBox.Value, CursorVisibilityEndBox.Value) * 1000.0;
+
+        await ApplyCursorVisibilityEditAsync(
+            document => CursorVisibilityEditOperations.SetRange(document, selectedId, requestedStartMs, requestedEndMs),
+            "Cursor visibility timing updated.",
+            selectedId);
+    }
+
     private void OnWebcamLayoutTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
         => RenderWebcamLayoutTimeline();
+
+    private void OnCursorVisibilityTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
+        => RenderCursorVisibilityTimeline();
 
     private void OnWebcamLayoutTimelinePointerMoved(object sender, PointerRoutedEventArgs e)
     {
@@ -584,6 +643,101 @@ public sealed partial class ExportWindow : Window
 
     private void OnWebcamLayoutTimelinePointerCaptureLost(object sender, PointerRoutedEventArgs e)
         => EndWebcamLayoutTimelineDrag();
+
+    private void OnCursorVisibilityTimelinePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isCursorVisibilityTimelineDragging || _sessionData is null || _cursorVisibilityTimelineDragRangeId is null)
+            return;
+
+        Point point = e.GetCurrentPoint(CursorVisibilityTimelineCanvas).Position;
+        double deltaPixels = point.X - _cursorVisibilityTimelineDragStartPoint.X;
+        double durationMs = GetEditedDurationMs();
+        double canvasWidth = CursorVisibilityTimelineCanvas.ActualWidth;
+        if (durationMs <= 0 || canvasWidth <= 1)
+            return;
+
+        double deltaMs = (deltaPixels / canvasWidth) * durationMs;
+        CursorVisibilityDocument previewDocument = _cursorVisibilityTimelineDragMode switch
+        {
+            CursorVisibilityTimelineDragMode.Move => CursorVisibilityEditOperations.MoveRange(
+                _sessionData.CursorVisibility,
+                _cursorVisibilityTimelineDragRangeId,
+                deltaMs),
+            CursorVisibilityTimelineDragMode.ResizeStart => CursorVisibilityEditOperations.SetRangeStart(
+                _sessionData.CursorVisibility,
+                _cursorVisibilityTimelineDragRangeId,
+                _cursorVisibilityTimelineDragOriginalStartMs + deltaMs),
+            CursorVisibilityTimelineDragMode.ResizeEnd => CursorVisibilityEditOperations.SetRangeEnd(
+                _sessionData.CursorVisibility,
+                _cursorVisibilityTimelineDragRangeId,
+                _cursorVisibilityTimelineDragOriginalEndMs + deltaMs),
+            _ => _sessionData.CursorVisibility,
+        };
+
+        CursorVisibilityRange? previewRange = previewDocument.Ranges
+            .FirstOrDefault(range => string.Equals(range.Id, _cursorVisibilityTimelineDragRangeId, StringComparison.Ordinal));
+        if (previewRange is null)
+            return;
+
+        _cursorVisibilityTimelinePreviewStartMs = previewRange.EditedStartMs;
+        _cursorVisibilityTimelinePreviewEndMs = previewRange.EditedEndMs;
+        RenderCursorVisibilityTimeline();
+        e.Handled = true;
+    }
+
+    private async void OnCursorVisibilityTimelinePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isCursorVisibilityTimelineDragging || _cursorVisibilityTimelineDragRangeId is null)
+            return;
+
+        string rangeId = _cursorVisibilityTimelineDragRangeId;
+        CursorVisibilityTimelineDragMode dragMode = _cursorVisibilityTimelineDragMode;
+        double? previewStartMs = _cursorVisibilityTimelinePreviewStartMs;
+        double? previewEndMs = _cursorVisibilityTimelinePreviewEndMs;
+        double originalStartMs = _cursorVisibilityTimelineDragOriginalStartMs;
+        double originalEndMs = _cursorVisibilityTimelineDragOriginalEndMs;
+        EndCursorVisibilityTimelineDrag();
+
+        if (!previewStartMs.HasValue || !previewEndMs.HasValue)
+            return;
+
+        switch (dragMode)
+        {
+            case CursorVisibilityTimelineDragMode.Move:
+            {
+                double deltaMs = previewStartMs.Value - originalStartMs;
+                if (Math.Abs(deltaMs) < 0.1)
+                    return;
+
+                await ApplyCursorVisibilityEditAsync(
+                    document => CursorVisibilityEditOperations.MoveRange(document, rangeId, deltaMs),
+                    "Cursor visibility range moved.",
+                    rangeId);
+                break;
+            }
+            case CursorVisibilityTimelineDragMode.ResizeStart:
+                if (Math.Abs(previewStartMs.Value - originalStartMs) < 0.1)
+                    return;
+
+                await ApplyCursorVisibilityEditAsync(
+                    document => CursorVisibilityEditOperations.SetRangeStart(document, rangeId, previewStartMs.Value),
+                    "Cursor visibility timing updated.",
+                    rangeId);
+                break;
+            case CursorVisibilityTimelineDragMode.ResizeEnd:
+                if (Math.Abs(previewEndMs.Value - originalEndMs) < 0.1)
+                    return;
+
+                await ApplyCursorVisibilityEditAsync(
+                    document => CursorVisibilityEditOperations.SetRangeEnd(document, rangeId, previewEndMs.Value),
+                    "Cursor visibility timing updated.",
+                    rangeId);
+                break;
+        }
+    }
+
+    private void OnCursorVisibilityTimelinePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        => EndCursorVisibilityTimelineDrag();
 
     private void OnManualZoomTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
         => RenderManualZoomTimeline();
@@ -959,6 +1113,28 @@ public sealed partial class ExportWindow : Window
     private void OnClearBackgroundImageClick(object sender, RoutedEventArgs e)
         => ApplyBackgroundImageSelection(null, enableImageBackground: false);
 
+    private async void OnSelectBackgroundMusicClick(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        InitializePicker(picker);
+        picker.SuggestedStartLocation = PickerLocationId.MusicLibrary;
+        picker.FileTypeFilter.Add(".wav");
+        picker.FileTypeFilter.Add(".mp3");
+        picker.FileTypeFilter.Add(".m4a");
+        picker.FileTypeFilter.Add(".aac");
+        picker.FileTypeFilter.Add(".flac");
+        picker.FileTypeFilter.Add(".ogg");
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+            return;
+
+        ApplyBackgroundMusicSelection(file.Path);
+    }
+
+    private void OnClearBackgroundMusicClick(object sender, RoutedEventArgs e)
+        => ApplyBackgroundMusicSelection(null);
+
     private async void OnSelectCustomCursorClick(object sender, RoutedEventArgs e)
     {
         var picker = new FileOpenPicker();
@@ -1294,6 +1470,13 @@ public sealed partial class ExportWindow : Window
         _currentSettings.MicrophoneAudioGain = MicrophoneAudioGainSlider.IsEnabled
             ? (float)(MicrophoneAudioGainSlider.Value / 100.0)
             : _currentSettings.MicrophoneAudioGain;
+        _currentSettings.BackgroundMusicEnabled = BackgroundMusicToggle.IsOn;
+        _currentSettings.BackgroundMusicPath = string.IsNullOrWhiteSpace(BackgroundMusicPathTextBox.Text)
+            ? null
+            : BackgroundMusicPathTextBox.Text.Trim();
+        _currentSettings.BackgroundMusicGain = (float)(BackgroundMusicGainSlider.Value / 100.0);
+        _currentSettings.ClickSoundsEnabled = ClickSoundsToggle.IsOn;
+        _currentSettings.ClickSoundGain = (float)(ClickSoundGainSlider.Value / 100.0);
         _currentSettings.AudioPolishMode = (AudioPolishMode)AudioPolishCombo.SelectedIndex;
         _currentSettings.OutputLayoutPreset = (OutputLayoutPreset)LayoutCombo.SelectedIndex;
         _currentSettings.OutputBitrateMbps = (int)BitrateSlider.Value;
@@ -1393,6 +1576,11 @@ public sealed partial class ExportWindow : Window
             MicrophoneAudioToggle.IsOn = _currentSettings.MicrophoneAudioEnabled;
             SystemAudioGainSlider.Value = Math.Clamp(_currentSettings.SystemAudioGain * 100.0, SystemAudioGainSlider.Minimum, SystemAudioGainSlider.Maximum);
             MicrophoneAudioGainSlider.Value = Math.Clamp(_currentSettings.MicrophoneAudioGain * 100.0, MicrophoneAudioGainSlider.Minimum, MicrophoneAudioGainSlider.Maximum);
+            BackgroundMusicToggle.IsOn = _currentSettings.BackgroundMusicEnabled;
+            BackgroundMusicPathTextBox.Text = _currentSettings.BackgroundMusicPath ?? string.Empty;
+            BackgroundMusicGainSlider.Value = Math.Clamp(_currentSettings.BackgroundMusicGain * 100.0, BackgroundMusicGainSlider.Minimum, BackgroundMusicGainSlider.Maximum);
+            ClickSoundsToggle.IsOn = _currentSettings.ClickSoundsEnabled;
+            ClickSoundGainSlider.Value = Math.Clamp(_currentSettings.ClickSoundGain * 100.0, ClickSoundGainSlider.Minimum, ClickSoundGainSlider.Maximum);
             AudioPolishCombo.SelectedIndex = (int)_currentSettings.AudioPolishMode;
         }
         finally
@@ -1427,10 +1615,13 @@ public sealed partial class ExportWindow : Window
             _sessionData.ManualZoom.Save(_sessionDir);
             _sessionData.WebcamLayout = WebcamLayoutEditOperations.RebaseEditedDuration(_sessionData.WebcamLayout, editedDurationMs);
             _sessionData.WebcamLayout.Save(_sessionDir);
+            _sessionData.CursorVisibility = CursorVisibilityEditOperations.RebaseEditedDuration(_sessionData.CursorVisibility, editedDurationMs);
+            _sessionData.CursorVisibility.Save(_sessionDir);
             InvalidatePreviewPlaybackSession();
             RefreshTimelineUi();
             RefreshManualZoomUi();
             RefreshWebcamLayoutUi();
+            RefreshCursorVisibilityUi();
             RequestStillPreview(PlayheadSlider.Value * 1000.0);
             ExportStatusText.Text = "Edits saved.";
         }
@@ -1470,6 +1661,7 @@ public sealed partial class ExportWindow : Window
 
         RefreshManualZoomUi();
         RefreshWebcamLayoutUi();
+        RefreshCursorVisibilityUi();
     }
 
     private void OnPreviewPlaybackTick(object? sender, object e)
@@ -1725,6 +1917,11 @@ public sealed partial class ExportWindow : Window
             MicrophoneAudioToggle.IsOn = hasMicAudio ? MicrophoneAudioToggle.IsOn : false;
             MicrophoneAudioLabel.Text = hasMicAudio ? "Microphone" : "Microphone (not recorded)";
             MicrophoneAudioGainSlider.IsEnabled = hasMicAudio;
+
+            BackgroundMusicToggle.IsEnabled = true;
+            BackgroundMusicGainSlider.IsEnabled = BackgroundMusicToggle.IsOn;
+            ClickSoundsToggle.IsEnabled = true;
+            ClickSoundGainSlider.IsEnabled = ClickSoundsToggle.IsOn;
         }
         finally
         {
@@ -1905,6 +2102,114 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private async Task AddCursorVisibilityRangeAsync()
+    {
+        if (_sessionData is null)
+            return;
+
+        double editedDurationMs = GetEditedDurationMs();
+        if (editedDurationMs <= 0)
+            return;
+
+        double selectionStartMs = GetSelectionStartMs();
+        double selectionEndMs = GetSelectionEndMs();
+        bool hasSelection = selectionEndMs - selectionStartMs >= 50;
+        double startMs = hasSelection
+            ? ClampEditedMs(selectionStartMs, editedDurationMs)
+            : ClampEditedMs(PlayheadSlider.Value * 1000.0, editedDurationMs);
+
+        CursorVisibilityRange? existingRange = _sessionData.CursorVisibility.Ranges
+            .FirstOrDefault(range => range.Enabled
+                && range.EditedStartMs <= startMs
+                && startMs < range.EditedEndMs);
+        if (existingRange is not null)
+        {
+            _selectedCursorVisibilityRangeId = existingRange.Id;
+            RefreshCursorVisibilityUi();
+            ExportStatusText.Text = "A cursor visibility range already covers the current playhead.";
+            return;
+        }
+
+        double nextStartMs = _sessionData.CursorVisibility.Ranges
+            .Where(range => range.Enabled && range.EditedStartMs > startMs)
+            .OrderBy(range => range.EditedStartMs)
+            .Select(range => range.EditedStartMs)
+            .FirstOrDefault(editedDurationMs);
+
+        double endMs;
+        if (hasSelection)
+        {
+            endMs = Math.Min(nextStartMs, ClampEditedMs(selectionEndMs, editedDurationMs));
+        }
+        else
+        {
+            double defaultDurationMs = Math.Min(1000.0, Math.Max(0, nextStartMs - startMs));
+            if (defaultDurationMs < 0.001)
+            {
+                ExportStatusText.Text = "No space is available at the current playhead for a cursor visibility range.";
+                return;
+            }
+
+            endMs = Math.Min(nextStartMs, startMs + defaultDurationMs);
+        }
+
+        if (endMs - startMs < 0.001)
+        {
+            ExportStatusText.Text = "No space is available at the current selection for a cursor visibility range.";
+            return;
+        }
+
+        string rangeId = Guid.NewGuid().ToString("N");
+        var range = new CursorVisibilityRange
+        {
+            Id = rangeId,
+            Enabled = true,
+            EditedStartMs = startMs,
+            EditedEndMs = endMs,
+        };
+
+        await ApplyCursorVisibilityEditAsync(
+            document => CursorVisibilityEditOperations.AddRange(document, range),
+            "Cursor visibility range added.",
+            rangeId);
+    }
+
+    private async Task ApplyCursorVisibilityEditAsync(
+        Func<CursorVisibilityDocument, CursorVisibilityDocument> edit,
+        string successMessage,
+        string? preferredSelectionId = null)
+    {
+        if (_sessionData is null)
+            return;
+
+        try
+        {
+            PausePreviewPlayback();
+            CursorVisibilityDocument updated = edit(_sessionData.CursorVisibility);
+            updated.Save(_sessionDir);
+            _sessionData.CursorVisibility = updated;
+
+            _selectedCursorVisibilityRangeId = preferredSelectionId is not null
+                ? updated.Ranges.FirstOrDefault(range => string.Equals(range.Id, preferredSelectionId, StringComparison.Ordinal))?.Id
+                : _selectedCursorVisibilityRangeId;
+
+            if (_selectedCursorVisibilityRangeId is null
+                || updated.Ranges.All(range => !string.Equals(range.Id, _selectedCursorVisibilityRangeId, StringComparison.Ordinal)))
+            {
+                _selectedCursorVisibilityRangeId = updated.Ranges.FirstOrDefault()?.Id;
+            }
+
+            InvalidatePreviewPlaybackSession();
+            RefreshCursorVisibilityUi();
+            RequestStillPreview(PlayheadSlider.Value * 1000.0);
+            ExportStatusText.Text = successMessage;
+        }
+        catch (Exception ex)
+        {
+            ExportStatusText.Text = $"Cursor visibility edit failed: {ex.Message}";
+        }
+    }
+
     private void RefreshManualZoomUi()
     {
         if (!_ready)
@@ -2053,6 +2358,68 @@ public sealed partial class ExportWindow : Window
         }
 
         RenderWebcamLayoutTimeline();
+    }
+
+    private void RefreshCursorVisibilityUi()
+    {
+        if (!_ready)
+            return;
+
+        CursorVisibilityDocument? document = _sessionData?.CursorVisibility;
+        int rangeCount = document?.Ranges.Count ?? 0;
+        bool hasSelection = document is not null
+            && _selectedCursorVisibilityRangeId is not null
+            && document.Ranges.Any(range => string.Equals(range.Id, _selectedCursorVisibilityRangeId, StringComparison.Ordinal));
+
+        if (!hasSelection)
+            _selectedCursorVisibilityRangeId = document?.Ranges.FirstOrDefault()?.Id;
+
+        CursorVisibilityRange? selectedRange = GetSelectedCursorVisibilityRange();
+
+        _isCursorVisibilityUiUpdating = true;
+        try
+        {
+            double durationSeconds = GetEditedDurationSeconds();
+            CursorVisibilityStartBox.Maximum = durationSeconds;
+            CursorVisibilityEndBox.Maximum = durationSeconds;
+
+            bool isRangeSelected = selectedRange is not null;
+            AddCursorVisibilityRangeButton.IsEnabled = document is not null;
+            CursorVisibilityStartBox.IsEnabled = isRangeSelected;
+            CursorVisibilityEndBox.IsEnabled = isRangeSelected;
+            DeleteCursorVisibilityRangeButton.IsEnabled = isRangeSelected;
+            ClearCursorVisibilityRangesButton.IsEnabled = rangeCount > 0;
+
+            if (selectedRange is null)
+            {
+                CursorVisibilitySelectionText.Text = rangeCount == 0
+                    ? "No cursor-hidden range selected."
+                    : "Select a range from the timeline lane.";
+                CursorVisibilityTimingSummaryText.Text = "The cursor remains visible outside authored hidden ranges, subject to existing idle-hide behavior.";
+                CursorVisibilityStartBox.Value = 0;
+                CursorVisibilityEndBox.Value = 0;
+            }
+            else
+            {
+                CursorVisibilitySelectionText.Text =
+                    $"Selected hidden range: {selectedRange.EditedStartMs / 1000.0:F2}s - {selectedRange.EditedEndMs / 1000.0:F2}s";
+                CursorVisibilityStartBox.Value = selectedRange.EditedStartMs / 1000.0;
+                CursorVisibilityEndBox.Value = selectedRange.EditedEndMs / 1000.0;
+                CursorVisibilityTimingSummaryText.Text =
+                    $"The cursor is forced hidden from {selectedRange.EditedStartMs / 1000.0:F2}s to {selectedRange.EditedEndMs / 1000.0:F2}s. Click indicators still render during this range.";
+            }
+
+            CursorVisibilityLaneSummaryText.Text = rangeCount == 0
+                ? "No cursor-hidden ranges"
+                : $"{rangeCount} cursor-hidden range(s)";
+            CursorVisibilityTimelineEmptyText.Visibility = rangeCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _isCursorVisibilityUiUpdating = false;
+        }
+
+        RenderCursorVisibilityTimeline();
     }
 
     private void RenderManualZoomTimeline()
@@ -2233,6 +2600,93 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private void RenderCursorVisibilityTimeline()
+    {
+        CursorVisibilityTimelineCanvas.Children.Clear();
+
+        CursorVisibilityDocument? document = _sessionData?.CursorVisibility;
+        if (document is null || document.Ranges.Count == 0)
+            return;
+
+        double canvasWidth = CursorVisibilityTimelineCanvas.ActualWidth;
+        double canvasHeight = CursorVisibilityTimelineCanvas.Height;
+        double durationMs = GetEditedDurationMs();
+        if (canvasWidth <= 1 || durationMs <= 0)
+            return;
+
+        foreach (CursorVisibilityRange range in document.Ranges.OrderBy(range => range.EditedStartMs))
+        {
+            double previewStartMs = string.Equals(range.Id, _cursorVisibilityTimelineDragRangeId, StringComparison.Ordinal)
+                && _cursorVisibilityTimelinePreviewStartMs.HasValue
+                ? _cursorVisibilityTimelinePreviewStartMs.Value
+                : range.EditedStartMs;
+            double previewEndMs = string.Equals(range.Id, _cursorVisibilityTimelineDragRangeId, StringComparison.Ordinal)
+                && _cursorVisibilityTimelinePreviewEndMs.HasValue
+                ? _cursorVisibilityTimelinePreviewEndMs.Value
+                : range.EditedEndMs;
+            bool isSelected = string.Equals(range.Id, _selectedCursorVisibilityRangeId, StringComparison.Ordinal);
+            double left = (previewStartMs / durationMs) * canvasWidth;
+            double width = Math.Max(32, ((previewEndMs - previewStartMs) / durationMs) * canvasWidth);
+            width = Math.Min(width, canvasWidth - left);
+
+            var container = new Grid
+            {
+                Width = width,
+                Height = Math.Max(32, canvasHeight - 8),
+                Tag = range.Id,
+            };
+
+            var body = new Border
+            {
+                Tag = new CursorVisibilityTimelineInteraction(range.Id, CursorVisibilityTimelineDragMode.Move),
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(isSelected ? Colors.IndianRed : Colors.Firebrick),
+                BorderBrush = new SolidColorBrush(Colors.White),
+                BorderThickness = isSelected ? new Thickness(2) : new Thickness(1),
+                Padding = new Thickness(10, 4, 10, 4),
+                Child = new TextBlock
+                {
+                    Text = $"{previewStartMs / 1000.0:F1}s - {previewEndMs / 1000.0:F1}s • Hidden",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    FontSize = 10,
+                    Margin = new Thickness(8, 0, 8, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                },
+            };
+            body.PointerPressed += OnCursorVisibilityTimelineInteractionPressed;
+
+            var leftHandle = new Border
+            {
+                Tag = new CursorVisibilityTimelineInteraction(range.Id, CursorVisibilityTimelineDragMode.ResizeStart),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(6, 0, 0, 6),
+            };
+            leftHandle.PointerPressed += OnCursorVisibilityTimelineInteractionPressed;
+
+            var rightHandle = new Border
+            {
+                Tag = new CursorVisibilityTimelineInteraction(range.Id, CursorVisibilityTimelineDragMode.ResizeEnd),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(0, 6, 6, 0),
+            };
+            rightHandle.PointerPressed += OnCursorVisibilityTimelineInteractionPressed;
+
+            container.Children.Add(body);
+            container.Children.Add(leftHandle);
+            container.Children.Add(rightHandle);
+
+            Canvas.SetLeft(container, left);
+            Canvas.SetTop(container, 4);
+            CursorVisibilityTimelineCanvas.Children.Add(container);
+        }
+    }
+
     private void OnManualZoomTimelineInteractionPressed(object sender, PointerRoutedEventArgs e)
     {
         if (_sessionData is null || sender is not FrameworkElement element || element.Tag is not ManualZoomTimelineInteraction interaction)
@@ -2289,6 +2743,38 @@ public sealed partial class ExportWindow : Window
         e.Handled = true;
     }
 
+    private void OnCursorVisibilityTimelineInteractionPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_sessionData is null || sender is not FrameworkElement element)
+            return;
+
+        CursorVisibilityTimelineInteraction interaction = element.Tag is CursorVisibilityTimelineInteraction directInteraction
+            ? directInteraction
+            : element.Parent is FrameworkElement parent && parent.Tag is CursorVisibilityTimelineInteraction parentInteraction
+                ? parentInteraction
+                : default;
+        if (string.IsNullOrWhiteSpace(interaction.RangeId))
+            return;
+
+        CursorVisibilityRange? range = _sessionData.CursorVisibility.Ranges
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, interaction.RangeId, StringComparison.Ordinal));
+        if (range is null)
+            return;
+
+        _selectedCursorVisibilityRangeId = interaction.RangeId;
+        _cursorVisibilityTimelineDragRangeId = interaction.RangeId;
+        _cursorVisibilityTimelineDragMode = interaction.Mode;
+        _cursorVisibilityTimelineDragStartPoint = e.GetCurrentPoint(CursorVisibilityTimelineCanvas).Position;
+        _cursorVisibilityTimelineDragOriginalStartMs = range.EditedStartMs;
+        _cursorVisibilityTimelineDragOriginalEndMs = range.EditedEndMs;
+        _cursorVisibilityTimelinePreviewStartMs = range.EditedStartMs;
+        _cursorVisibilityTimelinePreviewEndMs = range.EditedEndMs;
+        _isCursorVisibilityTimelineDragging = true;
+        CursorVisibilityTimelineCanvas.CapturePointer(e.Pointer);
+        RefreshCursorVisibilityUi();
+        e.Handled = true;
+    }
+
     private ManualZoomRegion? GetSelectedManualZoomRegion()
     {
         if (_sessionData?.ManualZoom is null || _selectedManualZoomRegionId is null)
@@ -2305,6 +2791,15 @@ public sealed partial class ExportWindow : Window
 
         return _sessionData.WebcamLayout.Events
             .FirstOrDefault(webcamEvent => string.Equals(webcamEvent.Id, _selectedWebcamLayoutEventId, StringComparison.Ordinal));
+    }
+
+    private CursorVisibilityRange? GetSelectedCursorVisibilityRange()
+    {
+        if (_sessionData?.CursorVisibility is null || _selectedCursorVisibilityRangeId is null)
+            return null;
+
+        return _sessionData.CursorVisibility.Ranges
+            .FirstOrDefault(range => string.Equals(range.Id, _selectedCursorVisibilityRangeId, StringComparison.Ordinal));
     }
 
     private void UpdateManualZoomOverlay()
@@ -2391,6 +2886,19 @@ public sealed partial class ExportWindow : Window
         _webcamLayoutTimelineDragOriginalEndMs = 0;
         WebcamLayoutTimelineCanvas.ReleasePointerCaptures();
         RenderWebcamLayoutTimeline();
+    }
+
+    private void EndCursorVisibilityTimelineDrag()
+    {
+        _isCursorVisibilityTimelineDragging = false;
+        _cursorVisibilityTimelineDragRangeId = null;
+        _cursorVisibilityTimelineDragMode = CursorVisibilityTimelineDragMode.None;
+        _cursorVisibilityTimelinePreviewStartMs = null;
+        _cursorVisibilityTimelinePreviewEndMs = null;
+        _cursorVisibilityTimelineDragOriginalStartMs = 0;
+        _cursorVisibilityTimelineDragOriginalEndMs = 0;
+        CursorVisibilityTimelineCanvas.ReleasePointerCaptures();
+        RenderCursorVisibilityTimeline();
     }
 
     private void EndManualZoomOverlayDrag()
@@ -2814,19 +3322,30 @@ public sealed partial class ExportWindow : Window
         GifWidthValueText.Text = $"{(int)GifWidthSlider.Value} px";
         SystemAudioGainValueText.Text = $"{SystemAudioGainSlider.Value:F0}%";
         MicrophoneAudioGainValueText.Text = $"{MicrophoneAudioGainSlider.Value:F0}%";
+        BackgroundMusicGainValueText.Text = $"{BackgroundMusicGainSlider.Value:F0}%";
+        ClickSoundGainValueText.Text = $"{ClickSoundGainSlider.Value:F0}%";
 
         GifSettingsSection.Visibility = isGif ? Visibility.Visible : Visibility.Collapsed;
         BitrateSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
         AudioSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
+        BackgroundMusicControlsPanel.Visibility = BackgroundMusicToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         FocusRegionControlsPanel.Visibility = FocusRegionToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         ContentMaskControlsPanel.Visibility = ContentMaskToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         ExportBtn.Content = isGif ? "Export GIF" : "Export Video";
 
         SystemAudioGainSlider.IsEnabled = SystemAudioToggle.IsOn && SystemAudioToggle.IsEnabled;
         MicrophoneAudioGainSlider.IsEnabled = MicrophoneAudioToggle.IsOn && MicrophoneAudioToggle.IsEnabled;
+        BackgroundMusicGainSlider.IsEnabled = !isGif && BackgroundMusicToggle.IsOn;
+        ClickSoundGainSlider.IsEnabled = !isGif && ClickSoundsToggle.IsOn;
+        SelectBackgroundMusicButton.IsEnabled = !isGif && BackgroundMusicToggle.IsOn;
+        ClearBackgroundMusicButton.IsEnabled = !isGif
+            && BackgroundMusicToggle.IsOn
+            && !string.IsNullOrWhiteSpace(BackgroundMusicPathTextBox.Text);
         AudioPolishCombo.IsEnabled = !isGif
             && ((SystemAudioToggle.IsEnabled && SystemAudioToggle.IsOn)
-            || (MicrophoneAudioToggle.IsEnabled && MicrophoneAudioToggle.IsOn));
+            || (MicrophoneAudioToggle.IsEnabled && MicrophoneAudioToggle.IsOn)
+            || BackgroundMusicToggle.IsOn
+            || ClickSoundsToggle.IsOn);
 
         UpdateCropPixelReadout();
         UpdateCropOverlay();
@@ -3000,6 +3519,27 @@ public sealed partial class ExportWindow : Window
         try
         {
             CustomCursorImagePathTextBox.Text = path ?? string.Empty;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
+    private void ApplyBackgroundMusicSelection(string? path)
+    {
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            BackgroundMusicPathTextBox.Text = path ?? string.Empty;
+            BackgroundMusicToggle.IsOn = !string.IsNullOrWhiteSpace(path);
         }
         finally
         {

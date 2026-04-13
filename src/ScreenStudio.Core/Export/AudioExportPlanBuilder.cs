@@ -5,16 +5,20 @@ namespace ScreenStudio.Core.Export;
 
 public static class AudioExportPlanBuilder
 {
+    private const string BuiltInClickSoundRelativePath = "Assets\\audio\\click-default.wav";
+
     public static AudioExportPlan Build(
         RecordingSessionData session,
         CompiledTimeline timeline,
-        ExportSettings settings)
+        ExportSettings settings,
+        string? clickSoundAssetPath = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(timeline);
         ArgumentNullException.ThrowIfNull(settings);
 
         var inputs = new List<AudioExportInput>();
+        var warnings = new List<string>();
         double clockFrequency = session.Metadata.ClockFrequency > 0
             ? session.Metadata.ClockFrequency
             : System.Diagnostics.Stopwatch.Frequency;
@@ -25,7 +29,8 @@ public static class AudioExportPlanBuilder
                 session.SystemAudioPath,
                 session.Metadata.SystemAudioStartOffsetTicks / (clockFrequency / 1000.0),
                 Math.Clamp(settings.SystemAudioGain, 0.0f, 2.0f),
-                "sys"));
+                "sys",
+                AudioInputTimingMode.SourceTimeline));
         }
 
         if (session.MicAudioPath is not null && settings.MicrophoneAudioEnabled)
@@ -34,17 +39,119 @@ public static class AudioExportPlanBuilder
                 session.MicAudioPath,
                 session.Metadata.MicAudioStartOffsetTicks / (clockFrequency / 1000.0),
                 Math.Clamp(settings.MicrophoneAudioGain, 0.0f, 2.0f),
-                "mic"));
+                "mic",
+                AudioInputTimingMode.SourceTimeline));
         }
 
+        TryAddBackgroundMusicInput(inputs, warnings, settings);
+        TryAddClickSoundsInput(inputs, warnings, session, timeline, settings, clickSoundAssetPath);
+
         if (inputs.Count == 0)
-            return new AudioExportPlan(Array.Empty<AudioExportInput>(), string.Empty, string.Empty, false);
+            return new AudioExportPlan(Array.Empty<AudioExportInput>(), string.Empty, string.Empty, false, warnings);
 
         var graphInputs = inputs
-            .Select((input, index) => new AudioTrackGraphInput(index + 1, input.OffsetMs, input.Gain, input.LabelPrefix))
+            .Select((input, index) => new AudioTrackGraphInput(
+                index + 1,
+                input.OffsetMs,
+                input.Gain,
+                input.LabelPrefix,
+                input.TimingMode,
+                input.TriggerOffsetsMs))
             .ToArray();
 
         var graph = AudioEditGraphBuilder.Build(timeline, graphInputs, settings.AudioPolishMode);
-        return new AudioExportPlan(inputs, graph.FilterComplex, graph.FinalLabel, graph.HasAudio);
+        return new AudioExportPlan(inputs, graph.FilterComplex, graph.FinalLabel, graph.HasAudio, warnings);
     }
+
+    private static void TryAddBackgroundMusicInput(
+        List<AudioExportInput> inputs,
+        List<string> warnings,
+        ExportSettings settings)
+    {
+        if (!settings.BackgroundMusicEnabled)
+            return;
+
+        if (string.IsNullOrWhiteSpace(settings.BackgroundMusicPath))
+            return;
+
+        if (!TryValidateReadableFile(settings.BackgroundMusicPath, out string? validationError))
+        {
+            warnings.Add($"Background music was skipped: {validationError}");
+            return;
+        }
+
+        inputs.Add(new AudioExportInput(
+            settings.BackgroundMusicPath,
+            0,
+            Math.Clamp(settings.BackgroundMusicGain, 0.0f, 2.0f),
+            "bgm",
+            AudioInputTimingMode.EditedTimelineLooping,
+            LoopEnabled: true));
+    }
+
+    private static void TryAddClickSoundsInput(
+        List<AudioExportInput> inputs,
+        List<string> warnings,
+        RecordingSessionData session,
+        CompiledTimeline timeline,
+        ExportSettings settings,
+        string? clickSoundAssetPath)
+    {
+        if (!settings.ClickSoundsEnabled || session.ClickEvents.Length == 0)
+            return;
+
+        string resolvedClickSoundPath = clickSoundAssetPath ?? ResolveBuiltInClickSoundPath();
+        if (!TryValidateReadableFile(resolvedClickSoundPath, out string? validationError))
+        {
+            warnings.Add($"Click sounds were skipped: {validationError}");
+            return;
+        }
+
+        var mapper = new TimelineMapper(timeline);
+        var triggerOffsets = new List<double>();
+        foreach (var click in session.ClickEvents)
+        {
+            if (!click.IsDown)
+                continue;
+
+            if (mapper.TryMapSourceToEdited(click.TimestampMs, out double editedMs))
+                triggerOffsets.Add(editedMs);
+        }
+
+        if (triggerOffsets.Count == 0)
+            return;
+
+        inputs.Add(new AudioExportInput(
+            resolvedClickSoundPath,
+            0,
+            Math.Clamp(settings.ClickSoundGain, 0.0f, 2.0f),
+            "click",
+            AudioInputTimingMode.EditedTimelineOneShot,
+            TriggerOffsetsMs: triggerOffsets));
+    }
+
+    private static bool TryValidateReadableFile(string path, out string? error)
+    {
+        error = null;
+
+        try
+        {
+            if (!File.Exists(path))
+            {
+                error = $"file not found ({path})";
+                return false;
+            }
+
+            using FileStream _ = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    internal static string ResolveBuiltInClickSoundPath()
+        => Path.Combine(AppContext.BaseDirectory, BuiltInClickSoundRelativePath);
 }

@@ -289,6 +289,59 @@
                             </Border>
                         </StackPanel>
 
+                        <StackPanel x:Name="CursorVisibilityTimelineSection"
+                                    Spacing="8">
+                            <TextBlock Text="Cursor Visibility"
+                                       Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="Cursor-hidden ranges force the cursor off for selected spans on the edited timeline."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="WrapWholeWords" />
+
+                            <Grid ColumnDefinitions="Auto,Auto,Auto,*"
+                                  ColumnSpacing="8">
+                                <Button x:Name="AddCursorVisibilityRangeButton"
+                                        Content="Add Hidden Range"
+                                        Click="OnAddCursorVisibilityRangeClick" />
+                                <Button x:Name="DeleteCursorVisibilityRangeButton"
+                                        Grid.Column="1"
+                                        Content="Delete Selected"
+                                        Click="OnDeleteCursorVisibilityRangeClick" />
+                                <Button x:Name="ClearCursorVisibilityRangesButton"
+                                        Grid.Column="2"
+                                        Content="Clear All"
+                                        Click="OnClearCursorVisibilityRangesClick" />
+                                <TextBlock x:Name="CursorVisibilityLaneSummaryText"
+                                           Grid.Column="3"
+                                           VerticalAlignment="Center"
+                                           HorizontalAlignment="Right"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12"
+                                           Text="No cursor-hidden ranges" />
+                            </Grid>
+
+                            <Border Padding="8"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <Grid>
+                                    <Canvas x:Name="CursorVisibilityTimelineCanvas"
+                                            Height="48"
+                                            Background="Transparent"
+                                            SizeChanged="OnCursorVisibilityTimelineCanvasSizeChanged"
+                                            PointerMoved="OnCursorVisibilityTimelinePointerMoved"
+                                            PointerReleased="OnCursorVisibilityTimelinePointerReleased"
+                                            PointerCaptureLost="OnCursorVisibilityTimelinePointerCaptureLost" />
+                                    <TextBlock x:Name="CursorVisibilityTimelineEmptyText"
+                                               Text="Add a hidden range to hide the cursor for part of the edited timeline."
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="WrapWholeWords" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
                             <Button Content="Trim Start" Click="OnTrimStartClick" />
                             <Button Grid.Column="1" Content="Trim End" Click="OnTrimEndClick" />
@@ -615,6 +668,39 @@
 
                         <TextBlock x:Name="WebcamLayoutTimingSummaryText"
                                    Text="The selected mode applies from the start to the end timestamp, then returns to Picture-in-Picture."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="CursorVisibilityDetailSection"
+                                Spacing="10">
+                        <TextBlock Text="Cursor Visibility"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <TextBlock x:Name="CursorVisibilitySelectionText"
+                                   Text="No cursor-hidden range selected."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+
+                        <Grid ColumnDefinitions="*,*"
+                              ColumnSpacing="12">
+                            <NumberBox x:Name="CursorVisibilityStartBox"
+                                       Header="Start (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnCursorVisibilityTimingChanged" />
+                            <NumberBox x:Name="CursorVisibilityEndBox"
+                                       Grid.Column="1"
+                                       Header="End (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnCursorVisibilityTimingChanged" />
+                        </Grid>
+
+                        <TextBlock x:Name="CursorVisibilityTimingSummaryText"
+                                   Text="The cursor remains visible outside authored hidden ranges, subject to existing idle-hide behavior."
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                    TextWrapping="WrapWholeWords" />
                     </StackPanel>
@@ -1132,6 +1218,62 @@
                                     StepFrequency="5"
                                     ValueChanged="OnSettingChanged" />
                             <TextBlock x:Name="MicrophoneAudioGainValueText"
+                                       Text="100%"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Background Music" />
+                            <ToggleSwitch x:Name="BackgroundMusicToggle"
+                                          IsOn="False"
+                                          Toggled="OnSettingChanged" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="BackgroundMusicControlsPanel"
+                                    Spacing="8"
+                                    Visibility="Collapsed">
+                            <TextBox x:Name="BackgroundMusicPathTextBox"
+                                     Header="Music File"
+                                     IsReadOnly="True"
+                                     PlaceholderText="No music file selected" />
+                            <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8">
+                                <Button x:Name="SelectBackgroundMusicButton"
+                                        Content="Browse..."
+                                        Click="OnSelectBackgroundMusicClick" />
+                                <Button x:Name="ClearBackgroundMusicButton"
+                                        Grid.Column="1"
+                                        Content="Clear"
+                                        Click="OnClearBackgroundMusicClick" />
+                            </Grid>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Background Music Level" />
+                                <Slider x:Name="BackgroundMusicGainSlider"
+                                        Minimum="0" Maximum="200" Value="100"
+                                        StepFrequency="5"
+                                        ValueChanged="OnSettingChanged" />
+                                <TextBlock x:Name="BackgroundMusicGainValueText"
+                                           Text="100%"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Click Sounds" />
+                            <ToggleSwitch x:Name="ClickSoundsToggle"
+                                          IsOn="False"
+                                          Toggled="OnSettingChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Click Sound Level" />
+                            <Slider x:Name="ClickSoundGainSlider"
+                                    Minimum="0" Maximum="200" Value="100"
+                                    StepFrequency="5"
+                                    ValueChanged="OnSettingChanged" />
+                            <TextBlock x:Name="ClickSoundGainValueText"
                                        Text="100%"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        FontSize="12" />

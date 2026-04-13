@@ -1,13 +1,24 @@
 namespace ScreenStudio.Core.Export;
 
+public enum AudioInputTimingMode
+{
+    SourceTimeline,
+    EditedTimelineLooping,
+    EditedTimelineOneShot,
+}
+
 public sealed record AudioExportInput(
     string Path,
     double OffsetMs,
     double Gain,
-    string LabelPrefix);
+    string LabelPrefix,
+    AudioInputTimingMode TimingMode,
+    bool LoopEnabled = false,
+    IReadOnlyList<double>? TriggerOffsetsMs = null);
 
 public sealed record AudioExportPlan(
     IReadOnlyList<AudioExportInput> Inputs,
     string FilterComplex,
     string FinalLabel,
-    bool HasAudio);
+    bool HasAudio,
+    IReadOnlyList<string>? Warnings = null);

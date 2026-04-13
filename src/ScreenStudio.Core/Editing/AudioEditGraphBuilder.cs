@@ -1,3 +1,4 @@
+using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 
 namespace ScreenStudio.Core.Editing;
@@ -11,7 +12,9 @@ public sealed record AudioTrackGraphInput(
     int InputIndex,
     double OffsetMs,
     double Gain,
-    string LabelPrefix);
+    string LabelPrefix,
+    AudioInputTimingMode TimingMode,
+    IReadOnlyList<double>? TriggerOffsetsMs = null);
 
 public static class AudioEditGraphBuilder
 {
@@ -31,10 +34,7 @@ public static class AudioEditGraphBuilder
             string? label = BuildTrackFilter(
                 filters,
                 timeline,
-                track.InputIndex,
-                track.OffsetMs,
-                track.Gain,
-                track.LabelPrefix);
+                track);
 
             if (label is not null)
                 outputLabels.Add(label);
@@ -64,27 +64,36 @@ public static class AudioEditGraphBuilder
     private static string? BuildTrackFilter(
         List<string> filters,
         CompiledTimeline timeline,
-        int inputIndex,
-        double offsetMs,
-        double gain,
-        string labelPrefix)
+        AudioTrackGraphInput track)
+        => track.TimingMode switch
+        {
+            AudioInputTimingMode.SourceTimeline => BuildSourceTimelineTrackFilter(filters, timeline, track),
+            AudioInputTimingMode.EditedTimelineLooping => BuildEditedTimelineLoopingTrackFilter(filters, timeline, track),
+            AudioInputTimingMode.EditedTimelineOneShot => BuildEditedTimelineOneShotTrackFilter(filters, timeline, track),
+            _ => throw new ArgumentOutOfRangeException(nameof(track), track.TimingMode, "Unsupported audio timing mode."),
+        };
+
+    private static string? BuildSourceTimelineTrackFilter(
+        List<string> filters,
+        CompiledTimeline timeline,
+        AudioTrackGraphInput track)
     {
         var segmentLabels = new List<string>();
         int segmentIndex = 0;
 
         foreach (var segment in timeline.Segments)
         {
-            double trackStartMs = Math.Max(0, segment.SourceStartMs - offsetMs);
-            double trackEndMs = Math.Max(0, segment.SourceEndMs - offsetMs);
+            double trackStartMs = Math.Max(0, segment.SourceStartMs - track.OffsetMs);
+            double trackEndMs = Math.Max(0, segment.SourceEndMs - track.OffsetMs);
 
             if (trackEndMs - trackStartMs <= 0.0001)
                 continue;
 
-            string segmentLabel = $"{labelPrefix}{segmentIndex}";
+            string segmentLabel = $"{track.LabelPrefix}{segmentIndex}";
             string atempo = segment.SpeedFactor.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             string trimStart = (trackStartMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             string trimEnd = (trackEndMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            filters.Add($"[{inputIndex}:a]atrim=start={trimStart}:end={trimEnd},asetpts=PTS-STARTPTS,atempo={atempo}[{segmentLabel}]");
+            filters.Add($"[{track.InputIndex}:a]atrim=start={trimStart}:end={trimEnd},asetpts=PTS-STARTPTS,atempo={atempo}[{segmentLabel}]");
             segmentLabels.Add($"[{segmentLabel}]");
             segmentIndex++;
         }
@@ -92,7 +101,7 @@ public static class AudioEditGraphBuilder
         if (segmentLabels.Count == 0)
             return null;
 
-        string outputLabel = $"{labelPrefix}_out";
+        string outputLabel = $"{track.LabelPrefix}_out";
         if (segmentLabels.Count == 1)
         {
             filters.Add($"{segmentLabels[0]}anull[{outputLabel}]");
@@ -102,8 +111,60 @@ public static class AudioEditGraphBuilder
             filters.Add($"{string.Concat(segmentLabels)}concat=n={segmentLabels.Count}:v=0:a=1[{outputLabel}]");
         }
 
-        string gainLabel = $"{labelPrefix}_gain";
-        string gainValue = Math.Clamp(gain, 0.0, 2.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        string gainLabel = $"{track.LabelPrefix}_gain";
+        string gainValue = Math.Clamp(track.Gain, 0.0, 2.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        filters.Add($"[{outputLabel}]volume={gainValue}[{gainLabel}]");
+        return gainLabel;
+    }
+
+    private static string? BuildEditedTimelineLoopingTrackFilter(
+        List<string> filters,
+        CompiledTimeline timeline,
+        AudioTrackGraphInput track)
+    {
+        if (timeline.EditedDurationMs <= 0.0001)
+            return null;
+
+        string durationSeconds = (timeline.EditedDurationMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        string outputLabel = $"{track.LabelPrefix}_out";
+        string gainLabel = $"{track.LabelPrefix}_gain";
+        string gainValue = Math.Clamp(track.Gain, 0.0, 2.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+        filters.Add($"[{track.InputIndex}:a]atrim=start=0:end={durationSeconds},asetpts=PTS-STARTPTS[{outputLabel}]");
+        filters.Add($"[{outputLabel}]volume={gainValue}[{gainLabel}]");
+        return gainLabel;
+    }
+
+    private static string? BuildEditedTimelineOneShotTrackFilter(
+        List<string> filters,
+        CompiledTimeline timeline,
+        AudioTrackGraphInput track)
+    {
+        if (timeline.EditedDurationMs <= 0.0001 || track.TriggerOffsetsMs is null || track.TriggerOffsetsMs.Count == 0)
+            return null;
+
+        var triggerLabels = new List<string>(track.TriggerOffsetsMs.Count);
+        for (int triggerIndex = 0; triggerIndex < track.TriggerOffsetsMs.Count; triggerIndex++)
+        {
+            double delayMs = Math.Clamp(track.TriggerOffsetsMs[triggerIndex], 0, timeline.EditedDurationMs);
+            string delayText = Math.Round(delayMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string triggerLabel = $"{track.LabelPrefix}{triggerIndex}";
+            filters.Add($"[{track.InputIndex}:a]asetpts=PTS-STARTPTS,adelay={delayText}:all=1[{triggerLabel}]");
+            triggerLabels.Add($"[{triggerLabel}]");
+        }
+
+        string outputLabel = $"{track.LabelPrefix}_out";
+        if (triggerLabels.Count == 1)
+        {
+            filters.Add($"{triggerLabels[0]}anull[{outputLabel}]");
+        }
+        else
+        {
+            filters.Add($"{string.Concat(triggerLabels)}amix=inputs={triggerLabels.Count}:duration=longest:dropout_transition=0:normalize=0[{outputLabel}]");
+        }
+
+        string gainLabel = $"{track.LabelPrefix}_gain";
+        string gainValue = Math.Clamp(track.Gain, 0.0, 2.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         filters.Add($"[{outputLabel}]volume={gainValue}[{gainLabel}]");
         return gainLabel;
     }

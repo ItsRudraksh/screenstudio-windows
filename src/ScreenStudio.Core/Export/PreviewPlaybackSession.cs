@@ -27,6 +27,7 @@ public sealed class PreviewPlaybackSession : IDisposable
     private readonly CursorPresentationResolver _cursorPresentation;
     private readonly ZoomKeyframeGenerator _zoomer;
     private readonly WebcamLayoutTimelineResolver _webcamLayoutResolver;
+    private readonly CursorVisibilityTimelineResolver _cursorVisibilityResolver;
     private readonly FFmpegFrameReader? _webcamReader;
     private readonly SequentialFrameCursor? _webcamCursor;
     private readonly double _webcamStartOffsetMs;
@@ -43,6 +44,7 @@ public sealed class PreviewPlaybackSession : IDisposable
         var compiledTimeline = TimelineValidator.Compile(session.TimelineEdits);
         _timelineMapper = new TimelineMapper(compiledTimeline);
         _webcamLayoutResolver = new WebcamLayoutTimelineResolver(session.WebcamLayout);
+        _cursorVisibilityResolver = new CursorVisibilityTimelineResolver(session.CursorVisibility);
 
         var renderPlan = ExportRenderPlanResolver.Resolve(
             _settings,
@@ -72,7 +74,7 @@ public sealed class PreviewPlaybackSession : IDisposable
             throw new InvalidOperationException("screen.mp4 did not yield any frames for preview playback.");
 
         _smoother = new CursorSmoother(session.CursorEvents, _settings.CursorSmoothingTension);
-        _cursorPresentation = new CursorPresentationResolver(session.CursorEvents, _smoother, _settings);
+        _cursorPresentation = new CursorPresentationResolver(session.CursorEvents, _smoother, _settings, _cursorVisibilityResolver);
         _zoomer = new ZoomKeyframeGenerator(
             session.ClickEvents,
             session.ManualZoom,
@@ -147,7 +149,7 @@ public sealed class PreviewPlaybackSession : IDisposable
             webcamFrame = _webcamCursor.CurrentFrame;
         }
 
-        var cursorState = _cursorPresentation.Resolve(sourceSessionMs);
+        var cursorState = _cursorPresentation.Resolve(sourceSessionMs, clampedEditedMs);
         var zoomState = _zoomer.GetZoomState(clampedEditedMs);
         var webcamMode = _webcamLayoutResolver.Resolve(clampedEditedMs);
         var activeClicks = PreviewFrameRenderer.GetActiveClickIndicators(

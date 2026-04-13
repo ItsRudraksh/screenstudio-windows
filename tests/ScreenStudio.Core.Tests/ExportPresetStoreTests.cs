@@ -51,6 +51,11 @@ public sealed class ExportPresetStoreTests
         Assert.Equal(settings.ZoomAnimationStyle, loaded.Settings.ZoomAnimationStyle);
         Assert.Equal(settings.ZoomAnimationSpeedPreset, loaded.Settings.ZoomAnimationSpeedPreset);
         Assert.Equal(settings.SystemAudioGain, loaded.Settings.SystemAudioGain);
+        Assert.Equal(settings.BackgroundMusicEnabled, loaded.Settings.BackgroundMusicEnabled);
+        Assert.Equal(settings.BackgroundMusicPath, loaded.Settings.BackgroundMusicPath);
+        Assert.Equal(settings.BackgroundMusicGain, loaded.Settings.BackgroundMusicGain);
+        Assert.Equal(settings.ClickSoundsEnabled, loaded.Settings.ClickSoundsEnabled);
+        Assert.Equal(settings.ClickSoundGain, loaded.Settings.ClickSoundGain);
         Assert.Equal(settings.OutputBitrateMbps, loaded.Settings.OutputBitrateMbps);
         Assert.Equal(settings.BackgroundKind, loaded.Settings.BackgroundKind);
         Assert.Equal(settings.BackgroundImagePath, loaded.Settings.BackgroundImagePath);
@@ -254,6 +259,11 @@ public sealed class ExportPresetStoreTests
         MicrophoneAudioEnabled = true,
         SystemAudioGain = 0.8f,
         MicrophoneAudioGain = 1.1f,
+        BackgroundMusicEnabled = true,
+        BackgroundMusicPath = @"C:\Music\bed.wav",
+        BackgroundMusicGain = 0.7f,
+        ClickSoundsEnabled = true,
+        ClickSoundGain = 1.25f,
         AudioPolishMode = AudioPolishMode.BalancedAndNormalized,
         OutputLayoutPreset = OutputLayoutPreset.SourceDefault,
         PlatformExportPreset = PlatformExportPreset.Custom,

@@ -18,6 +18,7 @@ public static class PreviewFrameRenderer
         var compiledTimeline = TimelineValidator.Compile(session.TimelineEdits);
         var mapper = new TimelineMapper(compiledTimeline);
         var webcamLayoutResolver = new WebcamLayoutTimelineResolver(session.WebcamLayout);
+        var cursorVisibilityResolver = new CursorVisibilityTimelineResolver(session.CursorVisibility);
         double clampedEditedMs = Math.Min(Math.Max(0, editedMs), compiledTimeline.EditedDurationMs);
         double sourceSessionMs = mapper.MapEditedToSource(clampedEditedMs);
 
@@ -42,7 +43,7 @@ public static class PreviewFrameRenderer
             session.CursorEvents,
             settings.CursorSmoothingTension,
             settings.CursorSmoothingEnabled);
-        var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
+        var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings, cursorVisibilityResolver);
         var zoomer = new ZoomKeyframeGenerator(
             session.ClickEvents,
             session.ManualZoom,
@@ -51,7 +52,7 @@ public static class PreviewFrameRenderer
             mapper,
             meta.Width,
             meta.Height);
-        var cursorState = cursorPresentation.Resolve(sourceSessionMs);
+        var cursorState = cursorPresentation.Resolve(sourceSessionMs, clampedEditedMs);
         var zoomState = zoomer.GetZoomState(clampedEditedMs);
         var webcamMode = webcamLayoutResolver.Resolve(clampedEditedMs);
         var activeClicks = GetActiveClickIndicators(session.ClickEvents, sourceSessionMs, settings);

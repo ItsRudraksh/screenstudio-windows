@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Editing;
+using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 
 namespace ScreenStudio.Core.Tests;
@@ -20,7 +21,7 @@ public class AudioEditGraphBuilderTests
 
         var graph = AudioEditGraphBuilder.Build(
             timeline,
-            [new AudioTrackGraphInput(1, 0, 1.0, "sys")],
+            [new AudioTrackGraphInput(1, 0, 1.0, "sys", AudioInputTimingMode.SourceTimeline)],
             AudioPolishMode.None);
 
         Assert.True(graph.HasAudio);
@@ -46,8 +47,8 @@ public class AudioEditGraphBuilderTests
         var graph = AudioEditGraphBuilder.Build(
             timeline,
             [
-                new AudioTrackGraphInput(1, 0, 0.75, "sys"),
-                new AudioTrackGraphInput(2, 1_000, 1.25, "mic"),
+                new AudioTrackGraphInput(1, 0, 0.75, "sys", AudioInputTimingMode.SourceTimeline),
+                new AudioTrackGraphInput(2, 1_000, 1.25, "mic", AudioInputTimingMode.SourceTimeline),
             ],
             AudioPolishMode.Balanced);
 
@@ -74,7 +75,7 @@ public class AudioEditGraphBuilderTests
 
         var graph = AudioEditGraphBuilder.Build(
             timeline,
-            [new AudioTrackGraphInput(1, 5_000, 1.0, "sys")],
+            [new AudioTrackGraphInput(1, 5_000, 1.0, "sys", AudioInputTimingMode.SourceTimeline)],
             AudioPolishMode.None);
 
         Assert.False(graph.HasAudio);
@@ -95,13 +96,60 @@ public class AudioEditGraphBuilderTests
         var graph = AudioEditGraphBuilder.Build(
             timeline,
             [
-                new AudioTrackGraphInput(1, 0, 1.0, "sys"),
-                new AudioTrackGraphInput(2, 0, 1.0, "mic"),
+                new AudioTrackGraphInput(1, 0, 1.0, "sys", AudioInputTimingMode.SourceTimeline),
+                new AudioTrackGraphInput(2, 0, 1.0, "mic", AudioInputTimingMode.SourceTimeline),
             ],
             AudioPolishMode.BalancedAndNormalized);
 
         Assert.True(graph.HasAudio);
         Assert.Equal("audio_polished", graph.FinalLabel);
         Assert.Contains("[amix_out]loudnorm=I=-16:LRA=11:TP=-1.5[audio_polished]", graph.FilterComplex);
+    }
+
+    [Fact]
+    public void Build_BackgroundMusicTrack_UsesEditedDurationAndGain()
+    {
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 4_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 4_000, SpeedFactor = 2.0 },
+            ],
+        });
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [new AudioTrackGraphInput(1, 0, 0.6, "bgm", AudioInputTimingMode.EditedTimelineLooping)],
+            AudioPolishMode.None);
+
+        Assert.True(graph.HasAudio);
+        Assert.Equal("bgm_gain", graph.FinalLabel);
+        Assert.Contains("[1:a]atrim=start=0:end=2", graph.FilterComplex);
+        Assert.Contains("[bgm_out]volume=0.6[bgm_gain]", graph.FilterComplex);
+    }
+
+    [Fact]
+    public void Build_ClickTrack_CreatesDelayedOneShots()
+    {
+        var timeline = TimelineValidator.Compile(TimelineEditDocument.CreateDefault(5_000));
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [new AudioTrackGraphInput(
+                1,
+                0,
+                1.2,
+                "click",
+                AudioInputTimingMode.EditedTimelineOneShot,
+                [250.0, 1_250.0])],
+            AudioPolishMode.None);
+
+        Assert.True(graph.HasAudio);
+        Assert.Equal("click_gain", graph.FinalLabel);
+        Assert.Contains("adelay=250:all=1[click0]", graph.FilterComplex);
+        Assert.Contains("adelay=1250:all=1[click1]", graph.FilterComplex);
+        Assert.Contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[click_out]", graph.FilterComplex);
+        Assert.Contains("[click_out]volume=1.2[click_gain]", graph.FilterComplex);
     }
 }
