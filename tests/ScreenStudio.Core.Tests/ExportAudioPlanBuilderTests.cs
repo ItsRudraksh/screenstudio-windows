@@ -45,6 +45,47 @@ public class ExportAudioPlanBuilderTests
     }
 
     [Fact]
+    public void Build_SourceTimelineInputs_CarrySegmentVolumeRanges_AndOverlayInputsDoNot()
+    {
+        string musicPath = CreateTempAudioFile();
+        try
+        {
+            var session = CreateSessionData(
+                systemAudioPath: "system.wav",
+                micAudioPath: "mic.wav",
+                segmentVolume: new SegmentVolumeDocument
+                {
+                    SourceDurationMs = 5_000,
+                    EditedDurationMs = 5_000,
+                    Ranges =
+                    [
+                        new SegmentVolumeRange { Id = "duck", EditedStartMs = 1_000, EditedEndMs = 2_000, Gain = 0.5 },
+                    ],
+                });
+
+            var plan = AudioExportPlanBuilder.Build(
+                session,
+                CreateTimeline(),
+                new ExportSettings
+                {
+                    BackgroundMusicEnabled = true,
+                    BackgroundMusicPath = musicPath,
+                });
+
+            Assert.Equal(3, plan.Inputs.Count);
+            Assert.NotNull(plan.Inputs[0].SegmentVolumeRanges);
+            Assert.NotNull(plan.Inputs[1].SegmentVolumeRanges);
+            Assert.Single(plan.Inputs[0].SegmentVolumeRanges!);
+            Assert.Single(plan.Inputs[1].SegmentVolumeRanges!);
+            Assert.Null(plan.Inputs[2].SegmentVolumeRanges);
+        }
+        finally
+        {
+            File.Delete(musicPath);
+        }
+    }
+
+    [Fact]
     public void Build_NormalizedMode_UsesLoudnorm()
     {
         var plan = AudioExportPlanBuilder.Build(
@@ -204,7 +245,8 @@ public class ExportAudioPlanBuilderTests
     private static RecordingSessionData CreateSessionData(
         string? systemAudioPath,
         string? micAudioPath,
-        ScreenStudio.Core.PostProcessing.ClickEventData[]? clickEvents = null)
+        ScreenStudio.Core.PostProcessing.ClickEventData[]? clickEvents = null,
+        SegmentVolumeDocument? segmentVolume = null)
         => new()
         {
             SessionDir = "session",
@@ -223,6 +265,7 @@ public class ExportAudioPlanBuilderTests
             ManualZoom = ManualZoomDocument.CreateDefault(5_000),
             WebcamLayout = WebcamLayoutDocument.CreateDefault(5_000, 5_000),
             CursorVisibility = CursorVisibilityDocument.CreateDefault(5_000, 5_000),
+            SegmentVolume = segmentVolume ?? SegmentVolumeDocument.CreateDefault(5_000, 5_000),
             CursorEvents = Array.Empty<ScreenStudio.Core.PostProcessing.CursorPoint>(),
             ClickEvents = clickEvents ?? Array.Empty<ScreenStudio.Core.PostProcessing.ClickEventData>(),
             KeyboardEvents = Array.Empty<KeyboardEventData>(),

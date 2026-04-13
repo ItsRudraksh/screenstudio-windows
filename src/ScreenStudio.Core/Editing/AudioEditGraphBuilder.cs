@@ -14,7 +14,8 @@ public sealed record AudioTrackGraphInput(
     double Gain,
     string LabelPrefix,
     AudioInputTimingMode TimingMode,
-    IReadOnlyList<double>? TriggerOffsetsMs = null);
+    IReadOnlyList<double>? TriggerOffsetsMs = null,
+    IReadOnlyList<SegmentVolumeRange>? SegmentVolumeRanges = null);
 
 public static class AudioEditGraphBuilder
 {
@@ -83,19 +84,33 @@ public static class AudioEditGraphBuilder
 
         foreach (var segment in timeline.Segments)
         {
-            double trackStartMs = Math.Max(0, segment.SourceStartMs - track.OffsetMs);
-            double trackEndMs = Math.Max(0, segment.SourceEndMs - track.OffsetMs);
+            foreach (var fragment in SplitSegmentByGainRanges(segment, track.SegmentVolumeRanges))
+            {
+                double sourceStartMs = fragment.SourceStartMs + ((fragment.EditedStartMs - segment.EditedStartMs) * segment.SpeedFactor);
+                double sourceEndMs = fragment.SourceStartMs + ((fragment.EditedEndMs - segment.EditedStartMs) * segment.SpeedFactor);
+                double trackStartMs = Math.Max(0, sourceStartMs - track.OffsetMs);
+                double trackEndMs = Math.Max(0, sourceEndMs - track.OffsetMs);
 
-            if (trackEndMs - trackStartMs <= 0.0001)
-                continue;
+                if (trackEndMs - trackStartMs <= 0.0001)
+                    continue;
 
-            string segmentLabel = $"{track.LabelPrefix}{segmentIndex}";
-            string atempo = segment.SpeedFactor.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            string trimStart = (trackStartMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            string trimEnd = (trackEndMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            filters.Add($"[{track.InputIndex}:a]atrim=start={trimStart}:end={trimEnd},asetpts=PTS-STARTPTS,atempo={atempo}[{segmentLabel}]");
-            segmentLabels.Add($"[{segmentLabel}]");
-            segmentIndex++;
+                string baseLabel = $"{track.LabelPrefix}{segmentIndex}";
+                string atempo = segment.SpeedFactor.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                string trimStart = (trackStartMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                string trimEnd = (trackEndMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                filters.Add($"[{track.InputIndex}:a]atrim=start={trimStart}:end={trimEnd},asetpts=PTS-STARTPTS,atempo={atempo}[{baseLabel}]");
+
+                string fragmentLabel = baseLabel;
+                if (Math.Abs(fragment.Gain - 1.0) > 0.0001)
+                {
+                    fragmentLabel = $"{baseLabel}_vol";
+                    string fragmentGainValue = fragment.Gain.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                    filters.Add($"[{baseLabel}]volume={fragmentGainValue}[{fragmentLabel}]");
+                }
+
+                segmentLabels.Add($"[{fragmentLabel}]");
+                segmentIndex++;
+            }
         }
 
         if (segmentLabels.Count == 0)
@@ -116,6 +131,85 @@ public static class AudioEditGraphBuilder
         filters.Add($"[{outputLabel}]volume={gainValue}[{gainLabel}]");
         return gainLabel;
     }
+
+    private static IReadOnlyList<SegmentAudioFragment> SplitSegmentByGainRanges(
+        CompiledTimelineSegment segment,
+        IReadOnlyList<SegmentVolumeRange>? ranges)
+    {
+        if (ranges is null || ranges.Count == 0)
+        {
+            return
+            [
+                new SegmentAudioFragment(
+                    segment.SourceStartMs,
+                    segment.EditedStartMs,
+                    segment.EditedEndMs,
+                    1.0),
+            ];
+        }
+
+        var boundaries = new List<double> { segment.EditedStartMs, segment.EditedEndMs };
+        foreach (SegmentVolumeRange range in ranges)
+        {
+            if (range.EditedEndMs <= segment.EditedStartMs + 0.0001
+                || range.EditedStartMs >= segment.EditedEndMs - 0.0001)
+            {
+                continue;
+            }
+
+            if (range.EditedStartMs > segment.EditedStartMs + 0.0001
+                && range.EditedStartMs < segment.EditedEndMs - 0.0001)
+            {
+                boundaries.Add(range.EditedStartMs);
+            }
+
+            if (range.EditedEndMs > segment.EditedStartMs + 0.0001
+                && range.EditedEndMs < segment.EditedEndMs - 0.0001)
+            {
+                boundaries.Add(range.EditedEndMs);
+            }
+        }
+
+        boundaries.Sort();
+
+        var fragments = new List<SegmentAudioFragment>();
+        for (int i = 0; i < boundaries.Count - 1; i++)
+        {
+            double startMs = boundaries[i];
+            double endMs = boundaries[i + 1];
+            if (endMs - startMs <= 0.0001)
+                continue;
+
+            double midpointMs = startMs + ((endMs - startMs) / 2.0);
+            double gain = ResolveGainAtEditedTime(ranges, midpointMs);
+            fragments.Add(new SegmentAudioFragment(segment.SourceStartMs, startMs, endMs, gain));
+        }
+
+        return fragments;
+    }
+
+    private static double ResolveGainAtEditedTime(IReadOnlyList<SegmentVolumeRange> ranges, double editedMs)
+    {
+        foreach (SegmentVolumeRange range in ranges)
+        {
+            if (!range.Enabled)
+                continue;
+
+            if (editedMs >= range.EditedStartMs - 0.0001
+                && editedMs < range.EditedEndMs - 0.0001)
+            {
+                return Math.Clamp(range.Gain, 0.0, 2.0);
+            }
+        }
+
+        return 1.0;
+    }
+
+    private readonly record struct SegmentAudioFragment(
+        double SourceStartMs,
+        double EditedStartMs,
+        double EditedEndMs,
+        double Gain);
 
     private static string? BuildEditedTimelineLoopingTrackFilter(
         List<string> filters,

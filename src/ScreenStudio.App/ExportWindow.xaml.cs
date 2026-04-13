@@ -56,6 +56,14 @@ public sealed partial class ExportWindow : Window
         ResizeEnd,
     }
 
+    private enum SegmentVolumeTimelineDragMode
+    {
+        None,
+        Move,
+        ResizeStart,
+        ResizeEnd,
+    }
+
     private enum CropOverlayDragMode
     {
         None,
@@ -89,12 +97,14 @@ public sealed partial class ExportWindow : Window
     private bool _isManualZoomUiUpdating;
     private bool _isWebcamLayoutUiUpdating;
     private bool _isCursorVisibilityUiUpdating;
+    private bool _isSegmentVolumeUiUpdating;
     private double? _pendingPlaybackEditedMs;
     private double _playbackStartEditedMs;
     private long _previewStateVersion;
     private string? _selectedManualZoomRegionId;
     private string? _selectedWebcamLayoutEventId;
     private string? _selectedCursorVisibilityRangeId;
+    private string? _selectedSegmentVolumeRangeId;
     private string? _selectedReusablePresetId;
     private string? _sessionLoadError;
     private bool _isManualZoomTimelineDragging;
@@ -121,6 +131,14 @@ public sealed partial class ExportWindow : Window
     private double _cursorVisibilityTimelineDragOriginalEndMs;
     private double? _cursorVisibilityTimelinePreviewStartMs;
     private double? _cursorVisibilityTimelinePreviewEndMs;
+    private bool _isSegmentVolumeTimelineDragging;
+    private string? _segmentVolumeTimelineDragRangeId;
+    private SegmentVolumeTimelineDragMode _segmentVolumeTimelineDragMode;
+    private Point _segmentVolumeTimelineDragStartPoint;
+    private double _segmentVolumeTimelineDragOriginalStartMs;
+    private double _segmentVolumeTimelineDragOriginalEndMs;
+    private double? _segmentVolumeTimelinePreviewStartMs;
+    private double? _segmentVolumeTimelinePreviewEndMs;
     private bool _isManualZoomOverlayDragging;
     private ManualZoomOverlayDragMode _manualZoomOverlayDragMode;
     private Point _manualZoomOverlayDragStartPoint;
@@ -137,6 +155,7 @@ public sealed partial class ExportWindow : Window
     private readonly record struct ManualZoomTimelineInteraction(string RegionId, ManualZoomTimelineDragMode Mode);
     private readonly record struct WebcamLayoutTimelineInteraction(string EventId, WebcamLayoutTimelineDragMode Mode);
     private readonly record struct CursorVisibilityTimelineInteraction(string RangeId, CursorVisibilityTimelineDragMode Mode);
+    private readonly record struct SegmentVolumeTimelineInteraction(string RangeId, SegmentVolumeTimelineDragMode Mode);
     private readonly record struct ManualZoomPreviewLayout(double OffsetX, double OffsetY, double Width, double Height);
 
     public ExportWindow(string sessionDir)
@@ -169,6 +188,7 @@ public sealed partial class ExportWindow : Window
             RefreshManualZoomUi();
             RefreshWebcamLayoutUi();
             RefreshCursorVisibilityUi();
+            RefreshSegmentVolumeUi();
         }
         catch (Exception ex)
         {
@@ -463,6 +483,9 @@ public sealed partial class ExportWindow : Window
     private async void OnAddCursorVisibilityRangeClick(object sender, RoutedEventArgs e)
         => await AddCursorVisibilityRangeAsync();
 
+    private async void OnAddSegmentVolumeRangeClick(object sender, RoutedEventArgs e)
+        => await AddSegmentVolumeRangeAsync();
+
     private async void OnDeleteWebcamLayoutEventClick(object sender, RoutedEventArgs e)
     {
         if (_selectedWebcamLayoutEventId is null)
@@ -497,6 +520,24 @@ public sealed partial class ExportWindow : Window
         await ApplyCursorVisibilityEditAsync(
             CursorVisibilityEditOperations.ClearRanges,
             "Cursor visibility ranges cleared.");
+    }
+
+    private async void OnDeleteSegmentVolumeRangeClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSegmentVolumeRangeId is null)
+            return;
+
+        string selectedId = _selectedSegmentVolumeRangeId;
+        await ApplySegmentVolumeEditAsync(
+            document => SegmentVolumeEditOperations.DeleteRange(document, selectedId),
+            "Segment volume range deleted.");
+    }
+
+    private async void OnClearSegmentVolumeRangesClick(object sender, RoutedEventArgs e)
+    {
+        await ApplySegmentVolumeEditAsync(
+            SegmentVolumeEditOperations.ClearRanges,
+            "Segment volume ranges cleared.");
     }
 
     private async void OnWebcamLayoutTimingChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -543,11 +584,43 @@ public sealed partial class ExportWindow : Window
             selectedId);
     }
 
+    private async void OnSegmentVolumeTimingChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isSegmentVolumeUiUpdating || _selectedSegmentVolumeRangeId is null)
+            return;
+
+        string selectedId = _selectedSegmentVolumeRangeId;
+        double requestedStartMs = Math.Min(SegmentVolumeStartBox.Value, SegmentVolumeEndBox.Value) * 1000.0;
+        double requestedEndMs = Math.Max(SegmentVolumeStartBox.Value, SegmentVolumeEndBox.Value) * 1000.0;
+
+        await ApplySegmentVolumeEditAsync(
+            document => SegmentVolumeEditOperations.SetRange(document, selectedId, requestedStartMs, requestedEndMs),
+            "Segment volume timing updated.",
+            selectedId);
+    }
+
+    private async void OnSegmentVolumeGainChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isSegmentVolumeUiUpdating || _selectedSegmentVolumeRangeId is null)
+            return;
+
+        string selectedId = _selectedSegmentVolumeRangeId;
+        double normalizedGain = SanitizeNumberBoxValue(SegmentVolumeGainBox.Value, 100, 0, 200) / 100.0;
+
+        await ApplySegmentVolumeEditAsync(
+            document => SegmentVolumeEditOperations.SetGain(document, selectedId, normalizedGain),
+            "Segment volume gain updated.",
+            selectedId);
+    }
+
     private void OnWebcamLayoutTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
         => RenderWebcamLayoutTimeline();
 
     private void OnCursorVisibilityTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
         => RenderCursorVisibilityTimeline();
+
+    private void OnSegmentVolumeTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
+        => RenderSegmentVolumeTimeline();
 
     private void OnWebcamLayoutTimelinePointerMoved(object sender, PointerRoutedEventArgs e)
     {
@@ -738,6 +811,101 @@ public sealed partial class ExportWindow : Window
 
     private void OnCursorVisibilityTimelinePointerCaptureLost(object sender, PointerRoutedEventArgs e)
         => EndCursorVisibilityTimelineDrag();
+
+    private void OnSegmentVolumeTimelinePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isSegmentVolumeTimelineDragging || _sessionData is null || _segmentVolumeTimelineDragRangeId is null)
+            return;
+
+        Point point = e.GetCurrentPoint(SegmentVolumeTimelineCanvas).Position;
+        double deltaPixels = point.X - _segmentVolumeTimelineDragStartPoint.X;
+        double durationMs = GetEditedDurationMs();
+        double canvasWidth = SegmentVolumeTimelineCanvas.ActualWidth;
+        if (durationMs <= 0 || canvasWidth <= 1)
+            return;
+
+        double deltaMs = (deltaPixels / canvasWidth) * durationMs;
+        SegmentVolumeDocument previewDocument = _segmentVolumeTimelineDragMode switch
+        {
+            SegmentVolumeTimelineDragMode.Move => SegmentVolumeEditOperations.MoveRange(
+                _sessionData.SegmentVolume,
+                _segmentVolumeTimelineDragRangeId,
+                deltaMs),
+            SegmentVolumeTimelineDragMode.ResizeStart => SegmentVolumeEditOperations.SetRangeStart(
+                _sessionData.SegmentVolume,
+                _segmentVolumeTimelineDragRangeId,
+                _segmentVolumeTimelineDragOriginalStartMs + deltaMs),
+            SegmentVolumeTimelineDragMode.ResizeEnd => SegmentVolumeEditOperations.SetRangeEnd(
+                _sessionData.SegmentVolume,
+                _segmentVolumeTimelineDragRangeId,
+                _segmentVolumeTimelineDragOriginalEndMs + deltaMs),
+            _ => _sessionData.SegmentVolume,
+        };
+
+        SegmentVolumeRange? previewRange = previewDocument.Ranges
+            .FirstOrDefault(range => string.Equals(range.Id, _segmentVolumeTimelineDragRangeId, StringComparison.Ordinal));
+        if (previewRange is null)
+            return;
+
+        _segmentVolumeTimelinePreviewStartMs = previewRange.EditedStartMs;
+        _segmentVolumeTimelinePreviewEndMs = previewRange.EditedEndMs;
+        RenderSegmentVolumeTimeline();
+        e.Handled = true;
+    }
+
+    private async void OnSegmentVolumeTimelinePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isSegmentVolumeTimelineDragging || _segmentVolumeTimelineDragRangeId is null)
+            return;
+
+        string rangeId = _segmentVolumeTimelineDragRangeId;
+        SegmentVolumeTimelineDragMode dragMode = _segmentVolumeTimelineDragMode;
+        double? previewStartMs = _segmentVolumeTimelinePreviewStartMs;
+        double? previewEndMs = _segmentVolumeTimelinePreviewEndMs;
+        double originalStartMs = _segmentVolumeTimelineDragOriginalStartMs;
+        double originalEndMs = _segmentVolumeTimelineDragOriginalEndMs;
+        EndSegmentVolumeTimelineDrag();
+
+        if (!previewStartMs.HasValue || !previewEndMs.HasValue)
+            return;
+
+        switch (dragMode)
+        {
+            case SegmentVolumeTimelineDragMode.Move:
+            {
+                double deltaMs = previewStartMs.Value - originalStartMs;
+                if (Math.Abs(deltaMs) < 0.1)
+                    return;
+
+                await ApplySegmentVolumeEditAsync(
+                    document => SegmentVolumeEditOperations.MoveRange(document, rangeId, deltaMs),
+                    "Segment volume range moved.",
+                    rangeId);
+                break;
+            }
+            case SegmentVolumeTimelineDragMode.ResizeStart:
+                if (Math.Abs(previewStartMs.Value - originalStartMs) < 0.1)
+                    return;
+
+                await ApplySegmentVolumeEditAsync(
+                    document => SegmentVolumeEditOperations.SetRangeStart(document, rangeId, previewStartMs.Value),
+                    "Segment volume timing updated.",
+                    rangeId);
+                break;
+            case SegmentVolumeTimelineDragMode.ResizeEnd:
+                if (Math.Abs(previewEndMs.Value - originalEndMs) < 0.1)
+                    return;
+
+                await ApplySegmentVolumeEditAsync(
+                    document => SegmentVolumeEditOperations.SetRangeEnd(document, rangeId, previewEndMs.Value),
+                    "Segment volume timing updated.",
+                    rangeId);
+                break;
+        }
+    }
+
+    private void OnSegmentVolumeTimelinePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        => EndSegmentVolumeTimelineDrag();
 
     private void OnManualZoomTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
         => RenderManualZoomTimeline();
@@ -1617,11 +1785,14 @@ public sealed partial class ExportWindow : Window
             _sessionData.WebcamLayout.Save(_sessionDir);
             _sessionData.CursorVisibility = CursorVisibilityEditOperations.RebaseEditedDuration(_sessionData.CursorVisibility, editedDurationMs);
             _sessionData.CursorVisibility.Save(_sessionDir);
+            _sessionData.SegmentVolume = SegmentVolumeEditOperations.RebaseEditedDuration(_sessionData.SegmentVolume, editedDurationMs);
+            _sessionData.SegmentVolume.Save(_sessionDir);
             InvalidatePreviewPlaybackSession();
             RefreshTimelineUi();
             RefreshManualZoomUi();
             RefreshWebcamLayoutUi();
             RefreshCursorVisibilityUi();
+            RefreshSegmentVolumeUi();
             RequestStillPreview(PlayheadSlider.Value * 1000.0);
             ExportStatusText.Text = "Edits saved.";
         }
@@ -1662,6 +1833,7 @@ public sealed partial class ExportWindow : Window
         RefreshManualZoomUi();
         RefreshWebcamLayoutUi();
         RefreshCursorVisibilityUi();
+        RefreshSegmentVolumeUi();
     }
 
     private void OnPreviewPlaybackTick(object? sender, object e)
@@ -2210,6 +2382,115 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private async Task AddSegmentVolumeRangeAsync()
+    {
+        if (_sessionData is null || !HasSegmentVolumeAuthoring)
+            return;
+
+        double editedDurationMs = GetEditedDurationMs();
+        if (editedDurationMs <= 0)
+            return;
+
+        double selectionStartMs = GetSelectionStartMs();
+        double selectionEndMs = GetSelectionEndMs();
+        bool hasSelection = selectionEndMs - selectionStartMs >= 50;
+        double startMs = hasSelection
+            ? ClampEditedMs(selectionStartMs, editedDurationMs)
+            : ClampEditedMs(PlayheadSlider.Value * 1000.0, editedDurationMs);
+
+        SegmentVolumeRange? existingRange = _sessionData.SegmentVolume.Ranges
+            .FirstOrDefault(range => range.Enabled
+                && range.EditedStartMs <= startMs
+                && startMs < range.EditedEndMs);
+        if (existingRange is not null)
+        {
+            _selectedSegmentVolumeRangeId = existingRange.Id;
+            RefreshSegmentVolumeUi();
+            ExportStatusText.Text = "A segment volume range already covers the current playhead.";
+            return;
+        }
+
+        double nextStartMs = _sessionData.SegmentVolume.Ranges
+            .Where(range => range.Enabled && range.EditedStartMs > startMs)
+            .OrderBy(range => range.EditedStartMs)
+            .Select(range => range.EditedStartMs)
+            .FirstOrDefault(editedDurationMs);
+
+        double endMs;
+        if (hasSelection)
+        {
+            endMs = Math.Min(nextStartMs, ClampEditedMs(selectionEndMs, editedDurationMs));
+        }
+        else
+        {
+            double defaultDurationMs = Math.Min(1000.0, Math.Max(0, nextStartMs - startMs));
+            if (defaultDurationMs < 0.001)
+            {
+                ExportStatusText.Text = "No space is available at the current playhead for a segment volume range.";
+                return;
+            }
+
+            endMs = Math.Min(nextStartMs, startMs + defaultDurationMs);
+        }
+
+        if (endMs - startMs < 0.001)
+        {
+            ExportStatusText.Text = "No space is available at the current selection for a segment volume range.";
+            return;
+        }
+
+        string rangeId = Guid.NewGuid().ToString("N");
+        var range = new SegmentVolumeRange
+        {
+            Id = rangeId,
+            Enabled = true,
+            EditedStartMs = startMs,
+            EditedEndMs = endMs,
+            Gain = 1.0,
+        };
+
+        await ApplySegmentVolumeEditAsync(
+            document => SegmentVolumeEditOperations.AddRange(document, range),
+            "Segment volume range added.",
+            rangeId);
+    }
+
+    private async Task ApplySegmentVolumeEditAsync(
+        Func<SegmentVolumeDocument, SegmentVolumeDocument> edit,
+        string successMessage,
+        string? preferredSelectionId = null)
+    {
+        if (_sessionData is null)
+            return;
+
+        try
+        {
+            PausePreviewPlayback();
+            SegmentVolumeDocument updated = edit(_sessionData.SegmentVolume);
+            updated.Save(_sessionDir);
+            _sessionData.SegmentVolume = updated;
+
+            _selectedSegmentVolumeRangeId = preferredSelectionId is not null
+                ? updated.Ranges.FirstOrDefault(range => string.Equals(range.Id, preferredSelectionId, StringComparison.Ordinal))?.Id
+                : _selectedSegmentVolumeRangeId;
+
+            if (_selectedSegmentVolumeRangeId is null
+                || updated.Ranges.All(range => !string.Equals(range.Id, _selectedSegmentVolumeRangeId, StringComparison.Ordinal)))
+            {
+                _selectedSegmentVolumeRangeId = updated.Ranges.FirstOrDefault()?.Id;
+            }
+
+            InvalidatePreviewPlaybackSession();
+            RefreshSegmentVolumeUi();
+            RequestStillPreview(PlayheadSlider.Value * 1000.0);
+            ExportStatusText.Text = successMessage;
+        }
+        catch (Exception ex)
+        {
+            ExportStatusText.Text = $"Segment volume edit failed: {ex.Message}";
+        }
+    }
+
     private void RefreshManualZoomUi()
     {
         if (!_ready)
@@ -2420,6 +2701,78 @@ public sealed partial class ExportWindow : Window
         }
 
         RenderCursorVisibilityTimeline();
+    }
+
+    private void RefreshSegmentVolumeUi()
+    {
+        if (!_ready)
+            return;
+
+        bool hasAuthoring = HasSegmentVolumeAuthoring;
+        SegmentVolumeTimelineSection.Visibility = hasAuthoring ? Visibility.Visible : Visibility.Collapsed;
+        SegmentVolumeDetailSection.Visibility = hasAuthoring ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!hasAuthoring)
+            return;
+
+        SegmentVolumeDocument? document = _sessionData?.SegmentVolume;
+        int rangeCount = document?.Ranges.Count ?? 0;
+        bool hasSelection = document is not null
+            && _selectedSegmentVolumeRangeId is not null
+            && document.Ranges.Any(range => string.Equals(range.Id, _selectedSegmentVolumeRangeId, StringComparison.Ordinal));
+
+        if (!hasSelection)
+            _selectedSegmentVolumeRangeId = document?.Ranges.FirstOrDefault()?.Id;
+
+        SegmentVolumeRange? selectedRange = GetSelectedSegmentVolumeRange();
+
+        _isSegmentVolumeUiUpdating = true;
+        try
+        {
+            double durationSeconds = GetEditedDurationSeconds();
+            SegmentVolumeStartBox.Maximum = durationSeconds;
+            SegmentVolumeEndBox.Maximum = durationSeconds;
+
+            bool isRangeSelected = selectedRange is not null;
+            AddSegmentVolumeRangeButton.IsEnabled = document is not null;
+            SegmentVolumeStartBox.IsEnabled = isRangeSelected;
+            SegmentVolumeEndBox.IsEnabled = isRangeSelected;
+            SegmentVolumeGainBox.IsEnabled = isRangeSelected;
+            DeleteSegmentVolumeRangeButton.IsEnabled = isRangeSelected;
+            ClearSegmentVolumeRangesButton.IsEnabled = rangeCount > 0;
+
+            if (selectedRange is null)
+            {
+                SegmentVolumeSelectionText.Text = rangeCount == 0
+                    ? "No segment volume range selected."
+                    : "Select a range from the timeline lane.";
+                SegmentVolumeTimingSummaryText.Text = "Recorded audio stays at 100% outside authored segment volume ranges.";
+                SegmentVolumeStartBox.Value = 0;
+                SegmentVolumeEndBox.Value = 0;
+                SegmentVolumeGainBox.Value = 100;
+            }
+            else
+            {
+                SegmentVolumeSelectionText.Text =
+                    $"Selected volume range: {selectedRange.EditedStartMs / 1000.0:F2}s - {selectedRange.EditedEndMs / 1000.0:F2}s • {FormatSegmentVolumePercent(selectedRange.Gain)}";
+                SegmentVolumeStartBox.Value = selectedRange.EditedStartMs / 1000.0;
+                SegmentVolumeEndBox.Value = selectedRange.EditedEndMs / 1000.0;
+                SegmentVolumeGainBox.Value = selectedRange.Gain * 100.0;
+                SegmentVolumeTimingSummaryText.Text =
+                    $"Recorded system and microphone audio play at {FormatSegmentVolumePercent(selectedRange.Gain)} from {selectedRange.EditedStartMs / 1000.0:F2}s to {selectedRange.EditedEndMs / 1000.0:F2}s. Outside this range, recorded audio remains at 100%.";
+            }
+
+            SegmentVolumeLaneSummaryText.Text = rangeCount == 0
+                ? "No segment volume ranges"
+                : $"{rangeCount} segment volume range(s)";
+            SegmentVolumeTimelineEmptyText.Visibility = rangeCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _isSegmentVolumeUiUpdating = false;
+        }
+
+        RenderSegmentVolumeTimeline();
     }
 
     private void RenderManualZoomTimeline()
@@ -2687,6 +3040,93 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private void RenderSegmentVolumeTimeline()
+    {
+        SegmentVolumeTimelineCanvas.Children.Clear();
+
+        SegmentVolumeDocument? document = _sessionData?.SegmentVolume;
+        if (document is null || document.Ranges.Count == 0)
+            return;
+
+        double canvasWidth = SegmentVolumeTimelineCanvas.ActualWidth;
+        double canvasHeight = SegmentVolumeTimelineCanvas.Height;
+        double durationMs = GetEditedDurationMs();
+        if (canvasWidth <= 1 || durationMs <= 0)
+            return;
+
+        foreach (SegmentVolumeRange range in document.Ranges.OrderBy(range => range.EditedStartMs))
+        {
+            double previewStartMs = string.Equals(range.Id, _segmentVolumeTimelineDragRangeId, StringComparison.Ordinal)
+                && _segmentVolumeTimelinePreviewStartMs.HasValue
+                ? _segmentVolumeTimelinePreviewStartMs.Value
+                : range.EditedStartMs;
+            double previewEndMs = string.Equals(range.Id, _segmentVolumeTimelineDragRangeId, StringComparison.Ordinal)
+                && _segmentVolumeTimelinePreviewEndMs.HasValue
+                ? _segmentVolumeTimelinePreviewEndMs.Value
+                : range.EditedEndMs;
+            bool isSelected = string.Equals(range.Id, _selectedSegmentVolumeRangeId, StringComparison.Ordinal);
+            double left = (previewStartMs / durationMs) * canvasWidth;
+            double width = Math.Max(32, ((previewEndMs - previewStartMs) / durationMs) * canvasWidth);
+            width = Math.Min(width, canvasWidth - left);
+
+            var container = new Grid
+            {
+                Width = width,
+                Height = Math.Max(32, canvasHeight - 8),
+                Tag = range.Id,
+            };
+
+            var body = new Border
+            {
+                Tag = new SegmentVolumeTimelineInteraction(range.Id, SegmentVolumeTimelineDragMode.Move),
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(isSelected ? Colors.SeaGreen : Colors.ForestGreen),
+                BorderBrush = new SolidColorBrush(Colors.White),
+                BorderThickness = isSelected ? new Thickness(2) : new Thickness(1),
+                Padding = new Thickness(10, 4, 10, 4),
+                Child = new TextBlock
+                {
+                    Text = $"{previewStartMs / 1000.0:F1}s - {previewEndMs / 1000.0:F1}s • {FormatSegmentVolumePercent(range.Gain)}",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    FontSize = 10,
+                    Margin = new Thickness(8, 0, 8, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                },
+            };
+            body.PointerPressed += OnSegmentVolumeTimelineInteractionPressed;
+
+            var leftHandle = new Border
+            {
+                Tag = new SegmentVolumeTimelineInteraction(range.Id, SegmentVolumeTimelineDragMode.ResizeStart),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(6, 0, 0, 6),
+            };
+            leftHandle.PointerPressed += OnSegmentVolumeTimelineInteractionPressed;
+
+            var rightHandle = new Border
+            {
+                Tag = new SegmentVolumeTimelineInteraction(range.Id, SegmentVolumeTimelineDragMode.ResizeEnd),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(0, 6, 6, 0),
+            };
+            rightHandle.PointerPressed += OnSegmentVolumeTimelineInteractionPressed;
+
+            container.Children.Add(body);
+            container.Children.Add(leftHandle);
+            container.Children.Add(rightHandle);
+
+            Canvas.SetLeft(container, left);
+            Canvas.SetTop(container, 4);
+            SegmentVolumeTimelineCanvas.Children.Add(container);
+        }
+    }
+
     private void OnManualZoomTimelineInteractionPressed(object sender, PointerRoutedEventArgs e)
     {
         if (_sessionData is null || sender is not FrameworkElement element || element.Tag is not ManualZoomTimelineInteraction interaction)
@@ -2775,6 +3215,38 @@ public sealed partial class ExportWindow : Window
         e.Handled = true;
     }
 
+    private void OnSegmentVolumeTimelineInteractionPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_sessionData is null || sender is not FrameworkElement element)
+            return;
+
+        SegmentVolumeTimelineInteraction interaction = element.Tag is SegmentVolumeTimelineInteraction directInteraction
+            ? directInteraction
+            : element.Parent is FrameworkElement parent && parent.Tag is SegmentVolumeTimelineInteraction parentInteraction
+                ? parentInteraction
+                : default;
+        if (string.IsNullOrWhiteSpace(interaction.RangeId))
+            return;
+
+        SegmentVolumeRange? range = _sessionData.SegmentVolume.Ranges
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, interaction.RangeId, StringComparison.Ordinal));
+        if (range is null)
+            return;
+
+        _selectedSegmentVolumeRangeId = interaction.RangeId;
+        _segmentVolumeTimelineDragRangeId = interaction.RangeId;
+        _segmentVolumeTimelineDragMode = interaction.Mode;
+        _segmentVolumeTimelineDragStartPoint = e.GetCurrentPoint(SegmentVolumeTimelineCanvas).Position;
+        _segmentVolumeTimelineDragOriginalStartMs = range.EditedStartMs;
+        _segmentVolumeTimelineDragOriginalEndMs = range.EditedEndMs;
+        _segmentVolumeTimelinePreviewStartMs = range.EditedStartMs;
+        _segmentVolumeTimelinePreviewEndMs = range.EditedEndMs;
+        _isSegmentVolumeTimelineDragging = true;
+        SegmentVolumeTimelineCanvas.CapturePointer(e.Pointer);
+        RefreshSegmentVolumeUi();
+        e.Handled = true;
+    }
+
     private ManualZoomRegion? GetSelectedManualZoomRegion()
     {
         if (_sessionData?.ManualZoom is null || _selectedManualZoomRegionId is null)
@@ -2800,6 +3272,15 @@ public sealed partial class ExportWindow : Window
 
         return _sessionData.CursorVisibility.Ranges
             .FirstOrDefault(range => string.Equals(range.Id, _selectedCursorVisibilityRangeId, StringComparison.Ordinal));
+    }
+
+    private SegmentVolumeRange? GetSelectedSegmentVolumeRange()
+    {
+        if (_sessionData?.SegmentVolume is null || _selectedSegmentVolumeRangeId is null)
+            return null;
+
+        return _sessionData.SegmentVolume.Ranges
+            .FirstOrDefault(range => string.Equals(range.Id, _selectedSegmentVolumeRangeId, StringComparison.Ordinal));
     }
 
     private void UpdateManualZoomOverlay()
@@ -2899,6 +3380,19 @@ public sealed partial class ExportWindow : Window
         _cursorVisibilityTimelineDragOriginalEndMs = 0;
         CursorVisibilityTimelineCanvas.ReleasePointerCaptures();
         RenderCursorVisibilityTimeline();
+    }
+
+    private void EndSegmentVolumeTimelineDrag()
+    {
+        _isSegmentVolumeTimelineDragging = false;
+        _segmentVolumeTimelineDragRangeId = null;
+        _segmentVolumeTimelineDragMode = SegmentVolumeTimelineDragMode.None;
+        _segmentVolumeTimelinePreviewStartMs = null;
+        _segmentVolumeTimelinePreviewEndMs = null;
+        _segmentVolumeTimelineDragOriginalStartMs = 0;
+        _segmentVolumeTimelineDragOriginalEndMs = 0;
+        SegmentVolumeTimelineCanvas.ReleasePointerCaptures();
+        RenderSegmentVolumeTimeline();
     }
 
     private void EndManualZoomOverlayDrag()
@@ -3662,6 +4156,9 @@ public sealed partial class ExportWindow : Window
     private bool HasWebcamLayoutAuthoring
         => _sessionData?.WebcamVideoPath is not null && _sessionData.Metadata.WebcamCaptured;
 
+    private bool HasSegmentVolumeAuthoring
+        => _sessionData?.SystemAudioPath is not null || _sessionData?.MicAudioPath is not null;
+
     private WebcamLayoutEvent? FindEnabledWebcamLayoutEventContaining(double timestampMs)
         => _sessionData?.WebcamLayout.Events.FirstOrDefault(webcamEvent =>
             webcamEvent.Enabled
@@ -3675,6 +4172,9 @@ public sealed partial class ExportWindow : Window
         WebcamLayoutMode.FullScreen => "FullScreen",
         _ => mode.ToString(),
     };
+
+    private static string FormatSegmentVolumePercent(double gain)
+        => $"{Math.Round(Math.Clamp(gain, 0.0, 2.0) * 100.0):0}%";
 
     private bool ShouldRefreshPreviewForSettingChange(object sender)
         => ReferenceEquals(sender, BackgroundColorTextBox)

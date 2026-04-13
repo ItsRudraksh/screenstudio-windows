@@ -1,3 +1,5 @@
+using ScreenStudio.Core.Editing;
+
 namespace ScreenStudio.Core.Export;
 
 public enum AudioInputTimingMode
@@ -14,7 +16,8 @@ public sealed record AudioExportInput(
     string LabelPrefix,
     AudioInputTimingMode TimingMode,
     bool LoopEnabled = false,
-    IReadOnlyList<double>? TriggerOffsetsMs = null);
+    IReadOnlyList<double>? TriggerOffsetsMs = null,
+    IReadOnlyList<SegmentVolumeRange>? SegmentVolumeRanges = null);
 
 public sealed record AudioExportPlan(
     IReadOnlyList<AudioExportInput> Inputs,

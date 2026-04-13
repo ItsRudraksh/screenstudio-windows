@@ -30,7 +30,8 @@ public static class AudioExportPlanBuilder
                 session.Metadata.SystemAudioStartOffsetTicks / (clockFrequency / 1000.0),
                 Math.Clamp(settings.SystemAudioGain, 0.0f, 2.0f),
                 "sys",
-                AudioInputTimingMode.SourceTimeline));
+                AudioInputTimingMode.SourceTimeline,
+                SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
 
         if (session.MicAudioPath is not null && settings.MicrophoneAudioEnabled)
@@ -40,7 +41,8 @@ public static class AudioExportPlanBuilder
                 session.Metadata.MicAudioStartOffsetTicks / (clockFrequency / 1000.0),
                 Math.Clamp(settings.MicrophoneAudioGain, 0.0f, 2.0f),
                 "mic",
-                AudioInputTimingMode.SourceTimeline));
+                AudioInputTimingMode.SourceTimeline,
+                SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
 
         TryAddBackgroundMusicInput(inputs, warnings, settings);
@@ -56,7 +58,8 @@ public static class AudioExportPlanBuilder
                 input.Gain,
                 input.LabelPrefix,
                 input.TimingMode,
-                input.TriggerOffsetsMs))
+                input.TriggerOffsetsMs,
+                input.SegmentVolumeRanges))
             .ToArray();
 
         var graph = AudioEditGraphBuilder.Build(timeline, graphInputs, settings.AudioPolishMode);
@@ -128,6 +131,16 @@ public static class AudioExportPlanBuilder
             "click",
             AudioInputTimingMode.EditedTimelineOneShot,
             TriggerOffsetsMs: triggerOffsets));
+    }
+
+    private static IReadOnlyList<SegmentVolumeRange>? GetEnabledSegmentVolumeRanges(RecordingSessionData session)
+    {
+        IReadOnlyList<SegmentVolumeRange> ranges = session.SegmentVolume.Ranges
+            .Where(range => range.Enabled)
+            .OrderBy(range => range.EditedStartMs)
+            .ToArray();
+
+        return ranges.Count == 0 ? null : ranges;
     }
 
     private static bool TryValidateReadableFile(string path, out string? error)

@@ -342,6 +342,59 @@
                             </Border>
                         </StackPanel>
 
+                        <StackPanel x:Name="SegmentVolumeTimelineSection"
+                                    Spacing="8">
+                            <TextBlock Text="Segment Volume"
+                                       Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="Volume ranges adjust recorded system and microphone audio for selected spans on the edited timeline."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="WrapWholeWords" />
+
+                            <Grid ColumnDefinitions="Auto,Auto,Auto,*"
+                                  ColumnSpacing="8">
+                                <Button x:Name="AddSegmentVolumeRangeButton"
+                                        Content="Add Volume Range"
+                                        Click="OnAddSegmentVolumeRangeClick" />
+                                <Button x:Name="DeleteSegmentVolumeRangeButton"
+                                        Grid.Column="1"
+                                        Content="Delete Selected"
+                                        Click="OnDeleteSegmentVolumeRangeClick" />
+                                <Button x:Name="ClearSegmentVolumeRangesButton"
+                                        Grid.Column="2"
+                                        Content="Clear All"
+                                        Click="OnClearSegmentVolumeRangesClick" />
+                                <TextBlock x:Name="SegmentVolumeLaneSummaryText"
+                                           Grid.Column="3"
+                                           VerticalAlignment="Center"
+                                           HorizontalAlignment="Right"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12"
+                                           Text="No segment volume ranges" />
+                            </Grid>
+
+                            <Border Padding="8"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <Grid>
+                                    <Canvas x:Name="SegmentVolumeTimelineCanvas"
+                                            Height="48"
+                                            Background="Transparent"
+                                            SizeChanged="OnSegmentVolumeTimelineCanvasSizeChanged"
+                                            PointerMoved="OnSegmentVolumeTimelinePointerMoved"
+                                            PointerReleased="OnSegmentVolumeTimelinePointerReleased"
+                                            PointerCaptureLost="OnSegmentVolumeTimelinePointerCaptureLost" />
+                                    <TextBlock x:Name="SegmentVolumeTimelineEmptyText"
+                                               Text="Add a volume range to lower or boost recorded audio for part of the edited timeline."
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="WrapWholeWords" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
                             <Button Content="Trim Start" Click="OnTrimStartClick" />
                             <Button Grid.Column="1" Content="Trim End" Click="OnTrimEndClick" />
@@ -701,6 +754,47 @@
 
                         <TextBlock x:Name="CursorVisibilityTimingSummaryText"
                                    Text="The cursor remains visible outside authored hidden ranges, subject to existing idle-hide behavior."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="SegmentVolumeDetailSection"
+                                Spacing="10">
+                        <TextBlock Text="Segment Volume"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <TextBlock x:Name="SegmentVolumeSelectionText"
+                                   Text="No segment volume range selected."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+
+                        <Grid ColumnDefinitions="*,*"
+                              ColumnSpacing="12">
+                            <NumberBox x:Name="SegmentVolumeStartBox"
+                                       Header="Start (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnSegmentVolumeTimingChanged" />
+                            <NumberBox x:Name="SegmentVolumeEndBox"
+                                       Grid.Column="1"
+                                       Header="End (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnSegmentVolumeTimingChanged" />
+                        </Grid>
+
+                        <NumberBox x:Name="SegmentVolumeGainBox"
+                                   Header="Gain (%)"
+                                   Minimum="0"
+                                   Maximum="200"
+                                   SmallChange="5"
+                                   SpinButtonPlacementMode="Compact"
+                                   ValueChanged="OnSegmentVolumeGainChanged" />
+
+                        <TextBlock x:Name="SegmentVolumeTimingSummaryText"
+                                   Text="Recorded audio stays at 100% outside authored segment volume ranges."
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                    TextWrapping="WrapWholeWords" />
                     </StackPanel>
