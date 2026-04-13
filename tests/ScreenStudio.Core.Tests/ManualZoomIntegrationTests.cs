@@ -104,6 +104,68 @@ public sealed class ManualZoomIntegrationTests
     }
 
     [Fact]
+    public void SessionLoader_LoadsWebcamLayoutDefaultWithEditedTimelineDuration_WhenTimelineIsSlowed()
+    {
+        using var temp = new TemporarySessionDirectory();
+        WriteMinimalSession(temp.Path, durationMs: 10_000);
+
+        var timeline = new TimelineEditDocument
+        {
+            SourceDurationMs = 10_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 4_000, SpeedFactor = 1.0 },
+                new TimelineSegment { SourceStartMs = 4_000, SourceEndMs = 10_000, SpeedFactor = 0.5 },
+            ],
+        };
+        timeline.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.Equal(10_000, loaded.WebcamLayout.SourceDurationMs, 3);
+        Assert.Equal(16_000, loaded.WebcamLayout.EditedDurationMs, 3);
+        Assert.Empty(loaded.WebcamLayout.Events);
+    }
+
+    [Fact]
+    public void WebcamLayoutRebase_DropsOutOfRangeEvents_AndRemainsValid()
+    {
+        var document = new WebcamLayoutDocument
+        {
+            SourceDurationMs = 12_000,
+            EditedDurationMs = 12_000,
+            Events =
+            [
+                new WebcamLayoutEvent
+                {
+                    Id = "fullscreen",
+                    EditedStartMs = 3_000,
+                    EditedEndMs = 4_500,
+                    Mode = WebcamLayoutMode.FullScreen,
+                    Enabled = true,
+                },
+                new WebcamLayoutEvent
+                {
+                    Id = "pip",
+                    EditedStartMs = 10_000,
+                    EditedEndMs = 12_000,
+                    Mode = WebcamLayoutMode.PictureInPicture,
+                    Enabled = true,
+                },
+            ],
+        };
+
+        WebcamLayoutDocument rebased = WebcamLayoutEditOperations.RebaseEditedDuration(document, 5_000);
+        WebcamLayoutDocument normalized = WebcamLayoutValidator.Normalize(rebased);
+
+        Assert.Single(normalized.Events);
+        Assert.Equal("fullscreen", normalized.Events[0].Id);
+        Assert.Equal(3_000, normalized.Events[0].EditedStartMs, 3);
+        Assert.Equal(4_500, normalized.Events[0].EditedEndMs, 3);
+        Assert.Equal(5_000, normalized.EditedDurationMs, 3);
+    }
+
+    [Fact]
     public void ManualRegion_UsesEditedTimelineTime_AndCompilesNormalizedRectToFocusCenter()
     {
         var settings = CreateSettings();

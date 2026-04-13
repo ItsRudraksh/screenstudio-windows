@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
 
@@ -43,6 +44,7 @@ public sealed class FrameCompositorFocusRegionTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         var inside = GetPixel(output, compositor.CanvasWidth, 50, 50);
@@ -97,6 +99,7 @@ public sealed class FrameCompositorFocusRegionTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         var sample = GetPixel(output, compositor.CanvasWidth, 30, 30);

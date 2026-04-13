@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
 
@@ -34,6 +35,7 @@ public class KeyboardHudTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,  // no HUD string → Layer 7 skipped
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true); // no crash
@@ -53,6 +55,7 @@ public class KeyboardHudTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             "Ctrl + C",  // HUD string → Layer 7 renders
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true); // completes without exception
@@ -73,6 +76,7 @@ public class KeyboardHudTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             "Ctrl + S",
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true);
@@ -92,6 +96,7 @@ public class KeyboardHudTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true);
@@ -119,6 +124,7 @@ public class KeyboardHudTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             "Ctrl + Shift + S",
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true);
@@ -138,6 +144,7 @@ public class KeyboardHudTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             "Ctrl + Alt + Shift + Win + F12",
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true);

@@ -1,5 +1,6 @@
 using SkiaSharp;
 using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
 
@@ -106,6 +107,7 @@ public sealed class FrameCompositorBackgroundImageTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         return output;

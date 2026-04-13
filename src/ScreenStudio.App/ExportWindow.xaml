@@ -11,9 +11,10 @@
         <!-- ── Main content: preview + settings ─────────────────────────── -->
         <Grid Grid.Row="0" ColumnDefinitions="*,320" ColumnSpacing="24">
 
-            <Grid Grid.Column="0" RowDefinitions="*,Auto" RowSpacing="16">
+            <Grid Grid.Column="0" RowDefinitions="2*,*" RowSpacing="16">
                 <!-- Preview panel -->
                 <Border Grid.Row="0"
+                        MinHeight="320"
                         CornerRadius="8"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -127,12 +128,14 @@
                 </Border>
 
                 <Border Grid.Row="1"
-                        Padding="16"
                         CornerRadius="8"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         BorderThickness="1">
-                    <StackPanel Spacing="12">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Spacing="12"
+                                    Padding="16">
                         <TextBlock Text="Timeline Editor"
                                    Style="{ThemeResource BodyStrongTextBlockStyle}" />
                         <TextBlock x:Name="TimelineSummaryText"
@@ -232,6 +235,60 @@
                             </Border>
                         </StackPanel>
 
+                        <StackPanel x:Name="WebcamLayoutTimelineSection"
+                                    Spacing="8"
+                                    Visibility="Collapsed">
+                            <TextBlock Text="Webcam Layout"
+                                       Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="Webcam layout ranges switch the active webcam mode for a selected span on the edited timeline."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="WrapWholeWords" />
+
+                            <Grid ColumnDefinitions="Auto,Auto,Auto,*"
+                                  ColumnSpacing="8">
+                                <Button x:Name="AddWebcamLayoutEventButton"
+                                        Content="Add Range"
+                                        Click="OnAddWebcamLayoutEventClick" />
+                                <Button x:Name="DeleteWebcamLayoutEventButton"
+                                        Grid.Column="1"
+                                        Content="Delete Selected"
+                                        Click="OnDeleteWebcamLayoutEventClick" />
+                                <Button x:Name="ClearWebcamLayoutEventsButton"
+                                        Grid.Column="2"
+                                        Content="Clear All"
+                                        Click="OnClearWebcamLayoutEventsClick" />
+                                <TextBlock x:Name="WebcamLayoutLaneSummaryText"
+                                           Grid.Column="3"
+                                           VerticalAlignment="Center"
+                                           HorizontalAlignment="Right"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12"
+                                           Text="No webcam layout events" />
+                            </Grid>
+
+                            <Border Padding="8"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <Grid>
+                                    <Canvas x:Name="WebcamLayoutTimelineCanvas"
+                                            Height="52"
+                                            Background="Transparent"
+                                            SizeChanged="OnWebcamLayoutTimelineCanvasSizeChanged"
+                                            PointerMoved="OnWebcamLayoutTimelinePointerMoved"
+                                            PointerReleased="OnWebcamLayoutTimelinePointerReleased"
+                                            PointerCaptureLost="OnWebcamLayoutTimelinePointerCaptureLost" />
+                                    <TextBlock x:Name="WebcamLayoutTimelineEmptyText"
+                                               Text="Add a range to switch between PiP, hidden, and full-screen webcam layouts."
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="WrapWholeWords" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
                             <Button Content="Trim Start" Click="OnTrimStartClick" />
                             <Button Grid.Column="1" Content="Trim End" Click="OnTrimEndClick" />
@@ -241,7 +298,8 @@
                             <Button Grid.Row="2" Grid.Column="1" Content="Speed 1x" Click="OnSpeedNormalClick" />
                             <Button Grid.Row="3" Grid.Column="1" Content="Speed 2x" Click="OnSpeedDoubleClick" />
                         </Grid>
-                    </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
                 </Border>
             </Grid>
 
@@ -520,6 +578,47 @@
                                    FontSize="12" />
                     </StackPanel>
 
+                    <StackPanel x:Name="WebcamLayoutDetailSection"
+                                Spacing="10"
+                                Visibility="Collapsed">
+                        <TextBlock Text="Webcam Layout"
+                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+
+                        <TextBlock x:Name="WebcamLayoutSelectionText"
+                                   Text="No webcam layout range selected."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                            <NumberBox x:Name="WebcamLayoutStartBox"
+                                       Header="Start (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnWebcamLayoutTimingChanged" />
+                            <NumberBox x:Name="WebcamLayoutEndBox"
+                                       Grid.Column="1"
+                                       Header="End (s)"
+                                       Minimum="0"
+                                       SmallChange="0.1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnWebcamLayoutTimingChanged" />
+                        </Grid>
+
+                        <ComboBox x:Name="WebcamLayoutModeCombo"
+                                  Header="Mode"
+                                  SelectionChanged="OnWebcamLayoutModeChanged">
+                            <ComboBoxItem Content="PictureInPicture" />
+                            <ComboBoxItem Content="Hidden" />
+                            <ComboBoxItem Content="FullScreen" />
+                        </ComboBox>
+
+                        <TextBlock x:Name="WebcamLayoutTimingSummaryText"
+                                   Text="The selected mode applies from the start to the end timestamp, then returns to Picture-in-Picture."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="WrapWholeWords" />
+                    </StackPanel>
+
                     <StackPanel Spacing="10">
                         <TextBlock Text="Focus Region"
                                    Style="{ThemeResource BodyStrongTextBlockStyle}" />
@@ -683,10 +782,67 @@
                     </StackPanel>
 
                     <StackPanel Spacing="6">
+                        <TextBlock Text="Click Style" />
+                        <ComboBox x:Name="ClickIndicatorStyleCombo"
+                                  SelectedIndex="0"
+                                  SelectionChanged="OnSettingChanged">
+                            <x:String>Ring</x:String>
+                            <x:String>Ripple</x:String>
+                            <x:String>Spotlight</x:String>
+                        </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Cursor Size" />
+                        <Slider x:Name="CursorScaleSlider"
+                                Minimum="0.5" Maximum="2.5" Value="1"
+                                StepFrequency="0.05"
+                                ValueChanged="OnSettingChanged" />
+                        <TextBlock x:Name="CursorScaleValueText"
+                                   Text="1.0x"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FontSize="12" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Cursor Smoothing" />
+                        <ToggleSwitch x:Name="CursorSmoothingToggle"
+                                      IsOn="True"
+                                      Toggled="OnSettingChanged" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
                         <TextBlock Text="Hide Cursor When Idle" />
                         <ToggleSwitch x:Name="CursorIdleHideToggle"
                                       IsOn="True"
                                       Toggled="OnSettingChanged" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Custom Cursor Image" />
+                        <TextBox x:Name="CustomCursorImagePathTextBox"
+                                 Header="Selected Image"
+                                 IsReadOnly="True"
+                                 PlaceholderText="Uses built-in vector cursor when empty" />
+                        <Grid ColumnDefinitions="Auto,Auto,*"
+                              ColumnSpacing="8">
+                            <Button x:Name="SelectCustomCursorButton"
+                                    Content="Browse..."
+                                    Click="OnSelectCustomCursorClick" />
+                            <Button x:Name="ClearCustomCursorButton"
+                                    Grid.Column="1"
+                                    Content="Clear"
+                                    Click="OnClearCustomCursorClick" />
+                        </Grid>
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Cursor Hotspot" />
+                            <ComboBox x:Name="CustomCursorHotspotCombo"
+                                      SelectedIndex="0"
+                                      SelectionChanged="OnSettingChanged">
+                                <x:String>Top-left</x:String>
+                                <x:String>Center</x:String>
+                            </ComboBox>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Motion Blur -->

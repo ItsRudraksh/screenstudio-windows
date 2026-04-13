@@ -16,6 +16,7 @@ public sealed class RecordingSessionData
     public required SessionMetadata Metadata { get; init; }
     public required TimelineEditDocument TimelineEdits { get; set; }
     public required ManualZoomDocument ManualZoom { get; set; }
+    public required WebcamLayoutDocument WebcamLayout { get; set; }
     public required CursorPoint[] CursorEvents { get; init; }
     public required ClickEventData[] ClickEvents { get; init; }
     public required KeyboardEventData[] KeyboardEvents { get; init; }
@@ -69,6 +70,7 @@ public static class SessionLoader
         TimelineEditDocument timelineEdits = TimelineEditDocument.LoadOrDefault(sessionDir, metadata.DurationMs);
         double editedDurationMs = TimelineValidator.Compile(timelineEdits).EditedDurationMs;
         ManualZoomDocument manualZoom = ManualZoomDocument.LoadOrDefault(sessionDir, metadata.DurationMs, editedDurationMs);
+        WebcamLayoutDocument webcamLayout = WebcamLayoutDocument.LoadOrDefault(sessionDir, metadata.DurationMs, editedDurationMs);
 
         // Load cursor events
         CursorPoint[] cursorEvents = LoadCursorEvents(sessionDir);
@@ -89,6 +91,7 @@ public static class SessionLoader
             Metadata        = metadata,
             TimelineEdits = timelineEdits,
             ManualZoom = manualZoom,
+            WebcamLayout = webcamLayout,
             CursorEvents = cursorEvents,
             ClickEvents = clickEvents,
             KeyboardEvents = keyboardEvents,

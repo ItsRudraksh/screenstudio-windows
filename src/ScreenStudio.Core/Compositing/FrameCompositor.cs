@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using SkiaSharp;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
@@ -55,6 +56,7 @@ public sealed class FrameCompositor : IDisposable
     private readonly WebcamReactiveLayoutResolver _webcamLayoutResolver;
     private WebcamRenderer? _webcamRenderer;
     private readonly SKImage? _backgroundImage;
+    private readonly SKImage? _customCursorImage;
 
     // Pre-built paints (reused every frame — no per-frame allocations)
     private readonly SKPaint _shadowPaint;
@@ -135,6 +137,7 @@ public sealed class FrameCompositor : IDisposable
         _backgroundImage = settings.BackgroundKind == BackgroundKind.Image
             ? BackgroundImageCache.GetImage(settings.BackgroundImagePath)
             : null;
+        _customCursorImage = BackgroundImageCache.GetImage(settings.CustomCursorImagePath);
     }
 
     /// <summary>
@@ -346,6 +349,7 @@ public sealed class FrameCompositor : IDisposable
         ReadOnlySpan<ClickIndicatorState> activeClicks,
         string? keyboardHud,
         ReadOnlySpan<byte> webcamPixels,
+        WebcamLayoutMode webcamMode,
         byte[] outputBuffer)
     {
         // Copy source pixels into _sourceBitmap via Marshal.Copy (zero-allocation per frame)
@@ -436,14 +440,16 @@ public sealed class FrameCompositor : IDisposable
                 sourceCursorCanvasY,
                 cursor.CursorType,
                 _settings.CursorScale * _layoutPlan.ScreenScale,
-                cursor.Opacity);
+                cursor.Opacity,
+                _customCursorImage,
+                _settings.CustomCursorHotspot);
         }
 
         SKPoint? visibleCursorPoint = cursor.IsVisible && TryMapSourceToCanvas(cursor.SourceX, cursor.SourceY, out _, out _)
             ? GetVisibleCursorCanvasPoint(cursor.SourceX, cursor.SourceY, zoom)
             : null;
 
-        // Layer 6: Click indicator rings
+        // Layer 6: Click indicator overlays
         if (_settings.ClickIndicatorEnabled)
         {
             for (int i = 0; i < activeClicks.Length; i++)
@@ -452,20 +458,36 @@ public sealed class FrameCompositor : IDisposable
                 if (!TryMapSourceToCanvas(click.X, click.Y, out float cX, out float cY))
                     continue;
 
-                _clickRenderer.Draw(_canvas, cX, cY, click.Progress,
-                    _settings.ClickIndicatorColor, _settings.ClickIndicatorMaxRadius * _layoutPlan.ScreenScale);
+                _clickRenderer.Draw(
+                    _canvas,
+                    cX,
+                    cY,
+                    click.Progress,
+                    _settings.ClickIndicatorStyle,
+                    _settings.ClickIndicatorColor,
+                    _settings.ClickIndicatorMaxRadius * _layoutPlan.ScreenScale);
             }
         }
 
         if (hasZoom)
             _canvas.Restore();
 
-        // Layer 5.5: Webcam PiP (in canvas-space, not affected by zoom)
-        if (_webcamRenderer != null && !webcamPixels.IsEmpty)
+        // Layer 5.5: Webcam presentation (in canvas-space, not affected by zoom)
+        if (_webcamRenderer != null
+            && !webcamPixels.IsEmpty
+            && _settings.WebcamPipEnabled
+            && webcamMode != WebcamLayoutMode.Hidden)
         {
-            var baseWebcamRect = _webcamRenderer.GetBaseDestinationRect(_layoutPlan.WebcamSafeRect);
-            var webcamLayout = _webcamLayoutResolver.Resolve(baseWebcamRect, visibleCursorPoint, cursor.Opacity);
-            _webcamRenderer.Render(_canvas, webcamPixels, webcamLayout);
+            if (webcamMode == WebcamLayoutMode.FullScreen)
+            {
+                _webcamRenderer.RenderFullScreen(_canvas, webcamPixels, _screenRect);
+            }
+            else
+            {
+                var baseWebcamRect = _webcamRenderer.GetBaseDestinationRect(_layoutPlan.WebcamSafeRect);
+                var webcamLayout = _webcamLayoutResolver.Resolve(baseWebcamRect, visibleCursorPoint, cursor.Opacity);
+                _webcamRenderer.Render(_canvas, webcamPixels, webcamLayout);
+            }
         }
 
         // Layer 7: Keyboard shortcut HUD (topmost, outside zoom transform)

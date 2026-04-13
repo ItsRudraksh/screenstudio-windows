@@ -26,6 +26,7 @@ public sealed class PreviewPlaybackSession : IDisposable
     private readonly CursorSmoother _smoother;
     private readonly CursorPresentationResolver _cursorPresentation;
     private readonly ZoomKeyframeGenerator _zoomer;
+    private readonly WebcamLayoutTimelineResolver _webcamLayoutResolver;
     private readonly FFmpegFrameReader? _webcamReader;
     private readonly SequentialFrameCursor? _webcamCursor;
     private readonly double _webcamStartOffsetMs;
@@ -41,6 +42,7 @@ public sealed class PreviewPlaybackSession : IDisposable
 
         var compiledTimeline = TimelineValidator.Compile(session.TimelineEdits);
         _timelineMapper = new TimelineMapper(compiledTimeline);
+        _webcamLayoutResolver = new WebcamLayoutTimelineResolver(session.WebcamLayout);
 
         var renderPlan = ExportRenderPlanResolver.Resolve(
             _settings,
@@ -147,6 +149,7 @@ public sealed class PreviewPlaybackSession : IDisposable
 
         var cursorState = _cursorPresentation.Resolve(sourceSessionMs);
         var zoomState = _zoomer.GetZoomState(clampedEditedMs);
+        var webcamMode = _webcamLayoutResolver.Resolve(clampedEditedMs);
         var activeClicks = PreviewFrameRenderer.GetActiveClickIndicators(
             _session.ClickEvents,
             sourceSessionMs,
@@ -163,6 +166,7 @@ public sealed class PreviewPlaybackSession : IDisposable
             activeClicks,
             keyboardHud,
             webcamFrame,
+            webcamMode,
             _outputBuffer);
 
         LastRenderedEditedMs = clampedEditedMs;

@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
@@ -198,6 +199,7 @@ public class WebcamPipTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             webcam.AsSpan(),
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true);
@@ -222,6 +224,7 @@ public class WebcamPipTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         Assert.True(true);
@@ -294,5 +297,149 @@ public class WebcamPipTests
         {
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void FrameCompositor_HiddenMode_SkipsWebcamRendering()
+    {
+        var settings = new ExportSettings
+        {
+            UseGradientBackground = false,
+            BackgroundColor = 0xFF101010,
+            Padding = 20,
+            CornerRadius = 0f,
+            ShadowBlurRadius = 0f,
+            ShadowOpacity = 0f,
+            ZoomEnabled = false,
+            ClickIndicatorEnabled = false,
+            KeyboardHudEnabled = false,
+            WebcamPipEnabled = true,
+        };
+
+        using var compositor = new FrameCompositor(100, 100, settings);
+        compositor.SetupWebcamRenderer(640, 480);
+
+        byte[] screen = CreateSolidBgraFrame(100, 100, 220, 40, 40, 255);
+        byte[] webcam = CreateSolidBgraFrame(640, 480, 40, 220, 40, 255);
+        byte[] output = new byte[compositor.CanvasWidth * compositor.CanvasHeight * 4];
+
+        compositor.ComposeFrame(
+            screen,
+            new CursorPresentationState(50, 50, "arrow", 0f, false),
+            new ZoomState(50, 50, 1f),
+            ReadOnlySpan<ClickIndicatorState>.Empty,
+            null,
+            webcam,
+            WebcamLayoutMode.Hidden,
+            output);
+
+        var sample = GetPixel(output, compositor.CanvasWidth, compositor.CanvasWidth / 2, compositor.CanvasHeight / 2);
+        Assert.Equal((byte)220, sample.R);
+        Assert.Equal((byte)40, sample.G);
+        Assert.Equal((byte)40, sample.B);
+    }
+
+    [Fact]
+    public void FrameCompositor_FullScreenMode_RendersWebcamIntoScreenRect()
+    {
+        var settings = new ExportSettings
+        {
+            UseGradientBackground = false,
+            BackgroundColor = 0xFF101010,
+            Padding = 20,
+            CornerRadius = 0f,
+            ShadowBlurRadius = 0f,
+            ShadowOpacity = 0f,
+            ZoomEnabled = false,
+            ClickIndicatorEnabled = false,
+            KeyboardHudEnabled = false,
+            WebcamPipEnabled = true,
+            WebcamShape = WebcamShape.Circle,
+            WebcamBorderWidth = 8f,
+        };
+
+        using var compositor = new FrameCompositor(100, 100, settings);
+        compositor.SetupWebcamRenderer(640, 480);
+
+        byte[] screen = CreateSolidBgraFrame(100, 100, 220, 40, 40, 255);
+        byte[] webcam = CreateSolidBgraFrame(640, 480, 40, 220, 40, 255);
+        byte[] output = new byte[compositor.CanvasWidth * compositor.CanvasHeight * 4];
+
+        compositor.ComposeFrame(
+            screen,
+            new CursorPresentationState(50, 50, "arrow", 0f, false),
+            new ZoomState(50, 50, 1f),
+            ReadOnlySpan<ClickIndicatorState>.Empty,
+            null,
+            webcam,
+            WebcamLayoutMode.FullScreen,
+            output);
+
+        var center = GetPixel(output, compositor.CanvasWidth, compositor.CanvasWidth / 2, compositor.CanvasHeight / 2);
+        Assert.Equal((byte)40, center.R);
+        Assert.Equal((byte)220, center.G);
+        Assert.Equal((byte)40, center.B);
+    }
+
+    [Fact]
+    public void FrameCompositor_FullScreenMode_DoesNotUseCircularPipClip()
+    {
+        var settings = new ExportSettings
+        {
+            UseGradientBackground = false,
+            BackgroundColor = 0xFF101010,
+            Padding = 20,
+            CornerRadius = 0f,
+            ShadowBlurRadius = 0f,
+            ShadowOpacity = 0f,
+            ZoomEnabled = false,
+            ClickIndicatorEnabled = false,
+            KeyboardHudEnabled = false,
+            WebcamPipEnabled = true,
+            WebcamShape = WebcamShape.Circle,
+            WebcamBorderWidth = 12f,
+        };
+
+        using var compositor = new FrameCompositor(100, 100, settings);
+        compositor.SetupWebcamRenderer(640, 480);
+
+        byte[] screen = CreateSolidBgraFrame(100, 100, 220, 40, 40, 255);
+        byte[] webcam = CreateSolidBgraFrame(640, 480, 40, 220, 40, 255);
+        byte[] output = new byte[compositor.CanvasWidth * compositor.CanvasHeight * 4];
+
+        compositor.ComposeFrame(
+            screen,
+            new CursorPresentationState(50, 50, "arrow", 0f, false),
+            new ZoomState(50, 50, 1f),
+            ReadOnlySpan<ClickIndicatorState>.Empty,
+            null,
+            webcam,
+            WebcamLayoutMode.FullScreen,
+            output);
+
+        var nearTopLeftOfScreen = GetPixel(output, compositor.CanvasWidth, 21, 21);
+        Assert.Equal((byte)40, nearTopLeftOfScreen.R);
+        Assert.Equal((byte)220, nearTopLeftOfScreen.G);
+        Assert.Equal((byte)40, nearTopLeftOfScreen.B);
+    }
+
+    private static byte[] CreateSolidBgraFrame(int width, int height, byte r, byte g, byte b, byte a)
+    {
+        byte[] pixels = new byte[width * height * 4];
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = b;
+            pixels[i + 1] = g;
+            pixels[i + 2] = r;
+            pixels[i + 3] = a;
+        }
+
+        return pixels;
+    }
+
+    private static (byte B, byte G, byte R, byte A) GetPixel(byte[] pixels, int width, int x, int y)
+    {
+        int index = ((y * width) + x) * 4;
+        return (pixels[index], pixels[index + 1], pixels[index + 2], pixels[index + 3]);
     }
 }

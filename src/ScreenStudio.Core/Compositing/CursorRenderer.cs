@@ -1,4 +1,5 @@
 using SkiaSharp;
+using ScreenStudio.Core.Models;
 
 namespace ScreenStudio.Core.Compositing;
 
@@ -7,10 +8,13 @@ namespace ScreenStudio.Core.Compositing;
 /// </summary>
 public sealed class CursorRenderer
 {
+    private const float CustomCursorBaseSizePx = 28f;
+
     private readonly SKPaint _shadowPaint;
     private readonly SKPaint _fillPaint;
     private readonly SKPaint _strokePaint;
     private readonly SKPaint _accentPaint;
+    private readonly SKPaint _imagePaint;
 
     public CursorRenderer()
     {
@@ -46,13 +50,32 @@ public sealed class CursorRenderer
             StrokeWidth = 1f,
             StrokeCap = SKStrokeCap.Round,
         };
+
+        _imagePaint = new SKPaint
+        {
+            IsAntialias = true,
+        };
     }
 
-    public void Draw(SKCanvas canvas, float x, float y, string cursorType, float scale, float opacity = 1f)
+    public void Draw(
+        SKCanvas canvas,
+        float x,
+        float y,
+        string cursorType,
+        float scale,
+        float opacity = 1f,
+        SKImage? customCursorImage = null,
+        CustomCursorHotspotMode customCursorHotspot = CustomCursorHotspotMode.TopLeft)
     {
         opacity = Math.Clamp(opacity, 0f, 1f);
         if (opacity <= 0.001f)
             return;
+
+        if (customCursorImage is not null)
+        {
+            DrawCustomCursor(canvas, x, y, scale, opacity, customCursorImage, customCursorHotspot);
+            return;
+        }
 
         var definition = GetDefinition(cursorType);
         byte opacityAlpha = (byte)Math.Clamp((int)MathF.Round(opacity * 255f), 0, 255);
@@ -85,6 +108,32 @@ public sealed class CursorRenderer
         }
 
         canvas.Restore();
+    }
+
+    private void DrawCustomCursor(
+        SKCanvas canvas,
+        float x,
+        float y,
+        float scale,
+        float opacity,
+        SKImage customCursorImage,
+        CustomCursorHotspotMode hotspot)
+    {
+        float longestSide = Math.Max(customCursorImage.Width, customCursorImage.Height);
+        if (longestSide <= 0f)
+            return;
+
+        float targetLongestSide = CustomCursorBaseSizePx * Math.Max(0.1f, scale);
+        float imageScale = targetLongestSide / longestSide;
+        float drawWidth = customCursorImage.Width * imageScale;
+        float drawHeight = customCursorImage.Height * imageScale;
+
+        float offsetX = hotspot == CustomCursorHotspotMode.Center ? drawWidth * 0.5f : 0f;
+        float offsetY = hotspot == CustomCursorHotspotMode.Center ? drawHeight * 0.5f : 0f;
+        var destination = new SKRect(x - offsetX, y - offsetY, x - offsetX + drawWidth, y - offsetY + drawHeight);
+
+        _imagePaint.Color = SKColors.White.WithAlpha((byte)Math.Clamp((int)MathF.Round(opacity * 255f), 0, 255));
+        canvas.DrawImage(customCursorImage, destination, _imagePaint);
     }
 
     private static void ApplyAlpha(SKPaint paint, byte baseAlpha, byte opacityAlpha)
@@ -209,6 +258,7 @@ public sealed class CursorRenderer
         _fillPaint.Dispose();
         _strokePaint.Dispose();
         _accentPaint.Dispose();
+        _imagePaint.Dispose();
     }
 
     private readonly record struct CursorDefinition(

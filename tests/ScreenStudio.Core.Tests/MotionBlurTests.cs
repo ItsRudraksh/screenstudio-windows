@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
@@ -41,9 +42,9 @@ public class MotionBlurTests
 
         // Two frames with identical zoom → deltaScale = 0 → no blur
         compositor.ComposeFrame(frame, VisibleCursor(50, 50), zoom,
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
         compositor.ComposeFrame(frame, VisibleCursor(50, 50), zoom,
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
 
         // If this completes without exception, the no-blur path works.
         // (Visual verification is out of scope for unit tests.)
@@ -63,12 +64,12 @@ public class MotionBlurTests
         // Frame 1: scale 1.0
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 1.0f),
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
 
         // Frame 2: scale 1.05 → deltaScale = 0.05 > threshold
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 1.05f),
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
 
         // Completes without exception → blur path executed successfully.
         Assert.True(true);
@@ -86,10 +87,10 @@ public class MotionBlurTests
 
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 1.0f),
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 2.0f),  // massive delta
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
 
         Assert.True(true);
     }
@@ -107,7 +108,7 @@ public class MotionBlurTests
         // Very first frame with zoom active — _previousZoom defaults to Scale=1.0
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 1.3f),
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
 
         Assert.True(true);
     }
@@ -126,10 +127,10 @@ public class MotionBlurTests
 
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 1.0f),
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 2.0f),  // deltaScale = 1.0 → extreme
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
 
         Assert.True(true);
     }
@@ -146,10 +147,10 @@ public class MotionBlurTests
 
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 1.5f),
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
         compositor.ComposeFrame(frame, VisibleCursor(50, 50),
             new ZoomState(50, 50, 1.0f),  // zoom OUT → deltaScale = -0.5
-            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, output);
+            ReadOnlySpan<ClickIndicatorState>.Empty, null, ReadOnlySpan<byte>.Empty, WebcamLayoutMode.PictureInPicture, output);
 
         Assert.True(true);
     }

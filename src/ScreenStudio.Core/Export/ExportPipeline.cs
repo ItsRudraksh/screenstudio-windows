@@ -77,7 +77,10 @@ public sealed class ExportPipeline
         var timelineMapper = new TimelineMapper(compiledTimeline);
 
         // 2. Build post-processors
-        var smoother = new CursorSmoother(session.CursorEvents, settings.CursorSmoothingTension);
+        var smoother = new CursorSmoother(
+            session.CursorEvents,
+            settings.CursorSmoothingTension,
+            settings.CursorSmoothingEnabled);
         var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
         var zoomer = new ZoomKeyframeGenerator(
             session.ClickEvents,
@@ -127,6 +130,7 @@ public sealed class ExportPipeline
                 timelineMapper,
                 cursorPresentation,
                 zoomer,
+                session.WebcamLayout,
                 fps,
                 expectedFrames,
                 attemptOutputPath,
@@ -232,6 +236,7 @@ public sealed class ExportPipeline
         TimelineMapper timelineMapper,
         CursorPresentationResolver cursorPresentation,
         ZoomKeyframeGenerator zoomer,
+        WebcamLayoutDocument webcamLayout,
         int fps,
         int expectedFrames,
         string outputPath,
@@ -240,6 +245,7 @@ public sealed class ExportPipeline
         CancellationToken ct)
     {
         var meta = session.Metadata;
+        var webcamLayoutResolver = new WebcamLayoutTimelineResolver(webcamLayout);
         using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
         int canvasW = renderPlan.OutputWidth;
         int canvasH = renderPlan.OutputHeight;
@@ -326,8 +332,9 @@ public sealed class ExportPipeline
                     settings);
                 string? keyboardHud = GetActiveKeyboardHud(
                     session.KeyboardEvents,
-                    sourceSessionMs,
-                    settings);
+                sourceSessionMs,
+                settings);
+                var webcamMode = webcamLayoutResolver.Resolve(editedMs);
 
                 compositor.ComposeFrame(
                     screenCursor.CurrentFrame,
@@ -336,6 +343,7 @@ public sealed class ExportPipeline
                     activeClicks,
                     keyboardHud,
                     hasWebcam && webcamCursor != null ? webcamCursor.CurrentFrame : ReadOnlySpan<byte>.Empty,
+                    webcamMode,
                     outputBuffer);
 
                 long ptsHns = (long)(editedMs * 10_000);

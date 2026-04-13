@@ -17,6 +17,7 @@ public static class PreviewFrameRenderer
         var meta = session.Metadata;
         var compiledTimeline = TimelineValidator.Compile(session.TimelineEdits);
         var mapper = new TimelineMapper(compiledTimeline);
+        var webcamLayoutResolver = new WebcamLayoutTimelineResolver(session.WebcamLayout);
         double clampedEditedMs = Math.Min(Math.Max(0, editedMs), compiledTimeline.EditedDurationMs);
         double sourceSessionMs = mapper.MapEditedToSource(clampedEditedMs);
 
@@ -37,7 +38,10 @@ public static class PreviewFrameRenderer
         double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
         screenCursor.AdvanceTo(screenDecodeMs);
 
-        var smoother = new CursorSmoother(session.CursorEvents, settings.CursorSmoothingTension);
+        var smoother = new CursorSmoother(
+            session.CursorEvents,
+            settings.CursorSmoothingTension,
+            settings.CursorSmoothingEnabled);
         var cursorPresentation = new CursorPresentationResolver(session.CursorEvents, smoother, settings);
         var zoomer = new ZoomKeyframeGenerator(
             session.ClickEvents,
@@ -49,6 +53,7 @@ public static class PreviewFrameRenderer
             meta.Height);
         var cursorState = cursorPresentation.Resolve(sourceSessionMs);
         var zoomState = zoomer.GetZoomState(clampedEditedMs);
+        var webcamMode = webcamLayoutResolver.Resolve(clampedEditedMs);
         var activeClicks = GetActiveClickIndicators(session.ClickEvents, sourceSessionMs, settings);
         string? keyboardHud = GetActiveKeyboardHud(session.KeyboardEvents, sourceSessionMs, settings);
 
@@ -82,6 +87,7 @@ public static class PreviewFrameRenderer
                 activeClicks,
                 keyboardHud,
                 webcamFrame,
+                webcamMode,
                 outputBuffer);
         }
         finally

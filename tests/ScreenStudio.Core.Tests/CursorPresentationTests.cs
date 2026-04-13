@@ -14,9 +14,12 @@ public class CursorPresentationTests
     };
 
     private static CursorPresentationResolver CreateResolver(params CursorPoint[] points)
+        => CreateResolver(null, points);
+
+    private static CursorPresentationResolver CreateResolver(ExportSettings? settings, params CursorPoint[] points)
     {
-        var settings = MakeSettings();
-        var smoother = new CursorSmoother(points, settings.CursorSmoothingTension);
+        settings ??= MakeSettings();
+        var smoother = new CursorSmoother(points, settings.CursorSmoothingTension, settings.CursorSmoothingEnabled);
         return new CursorPresentationResolver(points, smoother, settings);
     }
 
@@ -73,5 +76,56 @@ public class CursorPresentationTests
         Assert.Equal("ibeam", state.CursorType);
         Assert.True(state.IsVisible);
         Assert.Equal(1f, state.Opacity);
+    }
+
+    [Fact]
+    public void Resolve_SmoothingDisabled_UsesRawSampledPosition()
+    {
+        var settings = MakeSettings();
+        settings.CursorSmoothingEnabled = false;
+
+        var resolver = CreateResolver(
+            settings,
+            new CursorPoint(0, 10, 20, "arrow"),
+            new CursorPoint(100, 100, 200, "arrow"));
+
+        var state = resolver.Resolve(50);
+
+        Assert.Equal(10f, state.SourceX);
+        Assert.Equal(20f, state.SourceY);
+    }
+
+    [Fact]
+    public void Resolve_SmoothingEnabled_InterpolatesBetweenSamples()
+    {
+        var settings = MakeSettings();
+        settings.CursorSmoothingEnabled = true;
+
+        var resolver = CreateResolver(
+            settings,
+            new CursorPoint(0, 10, 20, "arrow"),
+            new CursorPoint(100, 100, 200, "arrow"));
+
+        var state = resolver.Resolve(50);
+
+        Assert.InRange(state.SourceX, 11f, 99f);
+        Assert.InRange(state.SourceY, 21f, 199f);
+    }
+
+    [Fact]
+    public void Resolve_SmoothingDisabled_PreservesIdleHideFadeBehavior()
+    {
+        var settings = MakeSettings();
+        settings.CursorSmoothingEnabled = false;
+
+        var resolver = CreateResolver(
+            settings,
+            new CursorPoint(0, 100, 200, "arrow"),
+            new CursorPoint(500, 100, 200, "arrow"),
+            new CursorPoint(1000, 100, 200, "arrow"));
+
+        Assert.Equal(1f, resolver.Resolve(1100).Opacity);
+        Assert.InRange(resolver.Resolve(1290).Opacity, 0.3f, 0.7f);
+        Assert.Equal(0f, resolver.Resolve(1500).Opacity);
     }
 }

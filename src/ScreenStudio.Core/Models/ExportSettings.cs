@@ -29,12 +29,15 @@ public sealed class ExportSettings
     public float ShadowOpacity { get; set; } = 0.6f;                  // 0.0 – 1.0
 
     // ── Cursor ──
+    public bool CursorSmoothingEnabled { get; set; } = true;
     public float CursorSmoothingTension { get; set; } = 0.5f;        // 0.0=linear, 1.0=very smooth
     public float CursorScale { get; set; } = 1.0f;
     public bool CursorIdleHideEnabled { get; set; } = true;
     public int CursorIdleDelayMs { get; set; } = 1200;
     public int CursorIdleFadeOutMs { get; set; } = 180;
     public int CursorIdleFadeInMs { get; set; } = 120;
+    public string? CustomCursorImagePath { get; set; }
+    public CustomCursorHotspotMode CustomCursorHotspot { get; set; } = CustomCursorHotspotMode.TopLeft;
 
     // ── Zoom ──
     public bool ZoomEnabled { get; set; } = true;
@@ -75,6 +78,7 @@ public sealed class ExportSettings
 
     // ── Click indicator ──
     public bool ClickIndicatorEnabled { get; set; } = true;
+    public ClickIndicatorStyle ClickIndicatorStyle { get; set; } = ClickIndicatorStyle.Ring;
     public uint ClickIndicatorColor { get; set; } = 0xFFFF6B6B;       // coral red
     public int ClickIndicatorDurationMs { get; set; } = 300;
     public float ClickIndicatorMaxRadius { get; set; } = 30f;
@@ -110,12 +114,15 @@ public sealed class ExportSettings
         ShadowOffsetX = ShadowOffsetX,
         ShadowOffsetY = ShadowOffsetY,
         ShadowOpacity = ShadowOpacity,
+        CursorSmoothingEnabled = CursorSmoothingEnabled,
         CursorSmoothingTension = CursorSmoothingTension,
         CursorScale = CursorScale,
         CursorIdleHideEnabled = CursorIdleHideEnabled,
         CursorIdleDelayMs = CursorIdleDelayMs,
         CursorIdleFadeOutMs = CursorIdleFadeOutMs,
         CursorIdleFadeInMs = CursorIdleFadeInMs,
+        CustomCursorImagePath = CustomCursorImagePath,
+        CustomCursorHotspot = CustomCursorHotspot,
         ZoomEnabled = ZoomEnabled,
         ZoomLevel = ZoomLevel,
         ZoomHoldDurationMs = ZoomHoldDurationMs,
@@ -146,6 +153,7 @@ public sealed class ExportSettings
         WebcamReactiveMaxOffsetPx = WebcamReactiveMaxOffsetPx,
         WebcamReactiveMinScale = WebcamReactiveMinScale,
         ClickIndicatorEnabled = ClickIndicatorEnabled,
+        ClickIndicatorStyle = ClickIndicatorStyle,
         ClickIndicatorColor = ClickIndicatorColor,
         ClickIndicatorDurationMs = ClickIndicatorDurationMs,
         ClickIndicatorMaxRadius = ClickIndicatorMaxRadius,
@@ -219,6 +227,19 @@ public enum MotionBlurMode
 {
     Uniform,
     Directional,
+}
+
+public enum ClickIndicatorStyle
+{
+    Ring,
+    Ripple,
+    Spotlight,
+}
+
+public enum CustomCursorHotspotMode
+{
+    TopLeft,
+    Center,
 }
 
 public enum WebcamShape    { Circle, RoundedRect }

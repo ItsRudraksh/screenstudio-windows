@@ -40,6 +40,14 @@ public sealed partial class ExportWindow : Window
         ResizeBottomRight,
     }
 
+    private enum WebcamLayoutTimelineDragMode
+    {
+        None,
+        Move,
+        ResizeStart,
+        ResizeEnd,
+    }
+
     private enum CropOverlayDragMode
     {
         None,
@@ -71,10 +79,12 @@ public sealed partial class ExportWindow : Window
     private bool _isSyncingSettingsUi;
     private bool _isReusablePresetDirty;
     private bool _isManualZoomUiUpdating;
+    private bool _isWebcamLayoutUiUpdating;
     private double? _pendingPlaybackEditedMs;
     private double _playbackStartEditedMs;
     private long _previewStateVersion;
     private string? _selectedManualZoomRegionId;
+    private string? _selectedWebcamLayoutEventId;
     private string? _selectedReusablePresetId;
     private string? _sessionLoadError;
     private bool _isManualZoomTimelineDragging;
@@ -85,6 +95,14 @@ public sealed partial class ExportWindow : Window
     private double _manualZoomTimelineDragOriginalEndMs;
     private double? _manualZoomTimelinePreviewStartMs;
     private double? _manualZoomTimelinePreviewEndMs;
+    private bool _isWebcamLayoutTimelineDragging;
+    private string? _webcamLayoutTimelineDragEventId;
+    private WebcamLayoutTimelineDragMode _webcamLayoutTimelineDragMode;
+    private Point _webcamLayoutTimelineDragStartPoint;
+    private double _webcamLayoutTimelineDragOriginalStartMs;
+    private double _webcamLayoutTimelineDragOriginalEndMs;
+    private double? _webcamLayoutTimelinePreviewStartMs;
+    private double? _webcamLayoutTimelinePreviewEndMs;
     private bool _isManualZoomOverlayDragging;
     private ManualZoomOverlayDragMode _manualZoomOverlayDragMode;
     private Point _manualZoomOverlayDragStartPoint;
@@ -99,6 +117,7 @@ public sealed partial class ExportWindow : Window
     private long _stillPreviewRequestVersion;
 
     private readonly record struct ManualZoomTimelineInteraction(string RegionId, ManualZoomTimelineDragMode Mode);
+    private readonly record struct WebcamLayoutTimelineInteraction(string EventId, WebcamLayoutTimelineDragMode Mode);
     private readonly record struct ManualZoomPreviewLayout(double OffsetX, double OffsetY, double Width, double Height);
 
     public ExportWindow(string sessionDir)
@@ -122,11 +141,14 @@ public sealed partial class ExportWindow : Window
             if (_sessionData.WebcamVideoPath != null && _sessionData.Metadata.WebcamCaptured)
             {
                 WebcamPipSection.Visibility = Visibility.Visible;
+                WebcamLayoutTimelineSection.Visibility = Visibility.Visible;
+                WebcamLayoutDetailSection.Visibility = Visibility.Visible;
             }
 
             RefreshTimelineUi();
             RefreshAudioUi();
             RefreshManualZoomUi();
+            RefreshWebcamLayoutUi();
         }
         catch (Exception ex)
         {
@@ -414,6 +436,154 @@ public sealed partial class ExportWindow : Window
             "Manual zoom focus updated.",
             selectedId);
     }
+
+    private async void OnAddWebcamLayoutEventClick(object sender, RoutedEventArgs e)
+        => await AddWebcamLayoutEventAsync();
+
+    private async void OnDeleteWebcamLayoutEventClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedWebcamLayoutEventId is null)
+            return;
+
+        string selectedId = _selectedWebcamLayoutEventId;
+        await ApplyWebcamLayoutEditAsync(
+            document => WebcamLayoutEditOperations.DeleteEvent(document, selectedId),
+            "Webcam layout event deleted.");
+    }
+
+    private async void OnClearWebcamLayoutEventsClick(object sender, RoutedEventArgs e)
+    {
+        await ApplyWebcamLayoutEditAsync(
+            WebcamLayoutEditOperations.ClearEvents,
+            "Webcam layout events cleared.");
+    }
+
+    private async void OnWebcamLayoutTimingChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isWebcamLayoutUiUpdating || _selectedWebcamLayoutEventId is null)
+            return;
+
+        string selectedId = _selectedWebcamLayoutEventId;
+        double requestedStartMs = Math.Min(WebcamLayoutStartBox.Value, WebcamLayoutEndBox.Value) * 1000.0;
+        double requestedEndMs = Math.Max(WebcamLayoutStartBox.Value, WebcamLayoutEndBox.Value) * 1000.0;
+
+        await ApplyWebcamLayoutEditAsync(
+            document => WebcamLayoutEditOperations.SetEventRange(document, selectedId, requestedStartMs, requestedEndMs),
+            "Webcam layout timing updated.",
+            selectedId);
+    }
+
+    private async void OnWebcamLayoutModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isWebcamLayoutUiUpdating || _selectedWebcamLayoutEventId is null)
+            return;
+
+        string selectedId = _selectedWebcamLayoutEventId;
+        WebcamLayoutMode mode = (WebcamLayoutMode)Math.Max(0, WebcamLayoutModeCombo.SelectedIndex);
+
+        await ApplyWebcamLayoutEditAsync(
+            document => WebcamLayoutEditOperations.SetMode(document, selectedId, mode),
+            "Webcam layout mode updated.",
+            selectedId);
+    }
+
+    private void OnWebcamLayoutTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
+        => RenderWebcamLayoutTimeline();
+
+    private void OnWebcamLayoutTimelinePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isWebcamLayoutTimelineDragging || _sessionData is null || _webcamLayoutTimelineDragEventId is null)
+            return;
+
+        Point point = e.GetCurrentPoint(WebcamLayoutTimelineCanvas).Position;
+        double deltaPixels = point.X - _webcamLayoutTimelineDragStartPoint.X;
+        double durationMs = GetEditedDurationMs();
+        double canvasWidth = WebcamLayoutTimelineCanvas.ActualWidth;
+        if (durationMs <= 0 || canvasWidth <= 1)
+            return;
+
+        double deltaMs = (deltaPixels / canvasWidth) * durationMs;
+        WebcamLayoutDocument previewDocument = _webcamLayoutTimelineDragMode switch
+        {
+            WebcamLayoutTimelineDragMode.Move => WebcamLayoutEditOperations.MoveEvent(
+                _sessionData.WebcamLayout,
+                _webcamLayoutTimelineDragEventId,
+                deltaMs),
+            WebcamLayoutTimelineDragMode.ResizeStart => WebcamLayoutEditOperations.SetEventStart(
+                _sessionData.WebcamLayout,
+                _webcamLayoutTimelineDragEventId,
+                _webcamLayoutTimelineDragOriginalStartMs + deltaMs),
+            WebcamLayoutTimelineDragMode.ResizeEnd => WebcamLayoutEditOperations.SetEventEnd(
+                _sessionData.WebcamLayout,
+                _webcamLayoutTimelineDragEventId,
+                _webcamLayoutTimelineDragOriginalEndMs + deltaMs),
+            _ => _sessionData.WebcamLayout,
+        };
+
+        WebcamLayoutEvent? previewEvent = previewDocument.Events
+            .FirstOrDefault(webcamEvent => string.Equals(webcamEvent.Id, _webcamLayoutTimelineDragEventId, StringComparison.Ordinal));
+        if (previewEvent is null)
+            return;
+
+        _webcamLayoutTimelinePreviewStartMs = previewEvent.EditedStartMs;
+        _webcamLayoutTimelinePreviewEndMs = previewEvent.EditedEndMs;
+        RenderWebcamLayoutTimeline();
+        e.Handled = true;
+    }
+
+    private async void OnWebcamLayoutTimelinePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isWebcamLayoutTimelineDragging || _webcamLayoutTimelineDragEventId is null)
+            return;
+
+        string eventId = _webcamLayoutTimelineDragEventId;
+        WebcamLayoutTimelineDragMode dragMode = _webcamLayoutTimelineDragMode;
+        double? previewStartMs = _webcamLayoutTimelinePreviewStartMs;
+        double? previewEndMs = _webcamLayoutTimelinePreviewEndMs;
+        double originalStartMs = _webcamLayoutTimelineDragOriginalStartMs;
+        double originalEndMs = _webcamLayoutTimelineDragOriginalEndMs;
+        EndWebcamLayoutTimelineDrag();
+
+        if (!previewStartMs.HasValue || !previewEndMs.HasValue)
+            return;
+
+        switch (dragMode)
+        {
+            case WebcamLayoutTimelineDragMode.Move:
+            {
+                double deltaMs = previewStartMs.Value - originalStartMs;
+                if (Math.Abs(deltaMs) < 0.1)
+                    return;
+
+                await ApplyWebcamLayoutEditAsync(
+                    document => WebcamLayoutEditOperations.MoveEvent(document, eventId, deltaMs),
+                    "Webcam layout range moved.",
+                    eventId);
+                break;
+            }
+            case WebcamLayoutTimelineDragMode.ResizeStart:
+                if (Math.Abs(previewStartMs.Value - originalStartMs) < 0.1)
+                    return;
+
+                await ApplyWebcamLayoutEditAsync(
+                    document => WebcamLayoutEditOperations.SetEventStart(document, eventId, previewStartMs.Value),
+                    "Webcam layout timing updated.",
+                    eventId);
+                break;
+            case WebcamLayoutTimelineDragMode.ResizeEnd:
+                if (Math.Abs(previewEndMs.Value - originalEndMs) < 0.1)
+                    return;
+
+                await ApplyWebcamLayoutEditAsync(
+                    document => WebcamLayoutEditOperations.SetEventEnd(document, eventId, previewEndMs.Value),
+                    "Webcam layout timing updated.",
+                    eventId);
+                break;
+        }
+    }
+
+    private void OnWebcamLayoutTimelinePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        => EndWebcamLayoutTimelineDrag();
 
     private void OnManualZoomTimelineCanvasSizeChanged(object sender, SizeChangedEventArgs e)
         => RenderManualZoomTimeline();
@@ -789,6 +959,27 @@ public sealed partial class ExportWindow : Window
     private void OnClearBackgroundImageClick(object sender, RoutedEventArgs e)
         => ApplyBackgroundImageSelection(null, enableImageBackground: false);
 
+    private async void OnSelectCustomCursorClick(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        InitializePicker(picker);
+        picker.SuggestedStartLocation = PickerLocationId.PicturesLibrary;
+        picker.FileTypeFilter.Add(".png");
+        picker.FileTypeFilter.Add(".jpg");
+        picker.FileTypeFilter.Add(".jpeg");
+        picker.FileTypeFilter.Add(".bmp");
+        picker.FileTypeFilter.Add(".webp");
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+            return;
+
+        ApplyCustomCursorSelection(file.Path);
+    }
+
+    private void OnClearCustomCursorClick(object sender, RoutedEventArgs e)
+        => ApplyCustomCursorSelection(null);
+
     private async void OnExportReusablePresetClick(object sender, RoutedEventArgs e)
     {
         if (_selectedReusablePresetId is null)
@@ -1044,6 +1235,12 @@ public sealed partial class ExportWindow : Window
             : BackgroundImageFitMode.Fill;
         _currentSettings.Padding = (int)PaddingSlider.Value;
         _currentSettings.CornerRadius = (float)CornerRadiusSlider.Value;
+        _currentSettings.CursorScale = (float)CursorScaleSlider.Value;
+        _currentSettings.CursorSmoothingEnabled = CursorSmoothingToggle.IsOn;
+        _currentSettings.CustomCursorImagePath = string.IsNullOrWhiteSpace(CustomCursorImagePathTextBox.Text)
+            ? null
+            : CustomCursorImagePathTextBox.Text.Trim();
+        _currentSettings.CustomCursorHotspot = (CustomCursorHotspotMode)CustomCursorHotspotCombo.SelectedIndex;
         _currentSettings.ZoomEnabled = ZoomToggle.IsOn;
         _currentSettings.ZoomLevel = (float)ZoomLevelSlider.Value;
         _currentSettings.ZoomAnimationStyle = (ZoomAnimationStyle)ZoomAnimationStyleCombo.SelectedIndex;
@@ -1069,6 +1266,7 @@ public sealed partial class ExportWindow : Window
         _currentSettings.ContentMask.Height = (float)(ContentMaskHeightSlider.Value / 100.0);
         _currentSettings.ContentMask.Opacity = (float)(ContentMaskOpacitySlider.Value / 100.0);
         _currentSettings.ClickIndicatorEnabled = ClickIndicatorToggle.IsOn;
+        _currentSettings.ClickIndicatorStyle = (ClickIndicatorStyle)ClickIndicatorStyleCombo.SelectedIndex;
         _currentSettings.CursorIdleHideEnabled = CursorIdleHideToggle.IsOn;
         _currentSettings.MotionBlurEnabled = MotionBlurToggle.IsOn;
         _currentSettings.MotionBlurMode = (MotionBlurMode)MotionBlurModeCombo.SelectedIndex;
@@ -1143,6 +1341,10 @@ public sealed partial class ExportWindow : Window
             BackgroundImageFitCombo.SelectedIndex = _currentSettings.BackgroundImageFitMode == BackgroundImageFitMode.Fit ? 1 : 0;
             PaddingSlider.Value = _currentSettings.Padding;
             CornerRadiusSlider.Value = _currentSettings.CornerRadius;
+            CursorScaleSlider.Value = Math.Clamp(_currentSettings.CursorScale, CursorScaleSlider.Minimum, CursorScaleSlider.Maximum);
+            CursorSmoothingToggle.IsOn = _currentSettings.CursorSmoothingEnabled;
+            CustomCursorImagePathTextBox.Text = _currentSettings.CustomCursorImagePath ?? string.Empty;
+            CustomCursorHotspotCombo.SelectedIndex = (int)_currentSettings.CustomCursorHotspot;
             ZoomToggle.IsOn = _currentSettings.ZoomEnabled;
             ZoomLevelSlider.Value = _currentSettings.ZoomLevel;
             ZoomAnimationStyleCombo.SelectedIndex = (int)_currentSettings.ZoomAnimationStyle;
@@ -1169,6 +1371,7 @@ public sealed partial class ExportWindow : Window
             ContentMaskHeightSlider.Value = Math.Clamp(_currentSettings.ContentMask.Height * 100.0, ContentMaskHeightSlider.Minimum, ContentMaskHeightSlider.Maximum);
             ContentMaskOpacitySlider.Value = Math.Clamp(_currentSettings.ContentMask.Opacity * 100.0, ContentMaskOpacitySlider.Minimum, ContentMaskOpacitySlider.Maximum);
             ClickIndicatorToggle.IsOn = _currentSettings.ClickIndicatorEnabled;
+            ClickIndicatorStyleCombo.SelectedIndex = (int)_currentSettings.ClickIndicatorStyle;
             CursorIdleHideToggle.IsOn = _currentSettings.CursorIdleHideEnabled;
             MotionBlurToggle.IsOn = _currentSettings.MotionBlurEnabled;
             MotionBlurModeCombo.SelectedIndex = (int)_currentSettings.MotionBlurMode;
@@ -1222,9 +1425,12 @@ public sealed partial class ExportWindow : Window
                 Regions = [.. _sessionData.ManualZoom.Regions],
             });
             _sessionData.ManualZoom.Save(_sessionDir);
+            _sessionData.WebcamLayout = WebcamLayoutEditOperations.RebaseEditedDuration(_sessionData.WebcamLayout, editedDurationMs);
+            _sessionData.WebcamLayout.Save(_sessionDir);
             InvalidatePreviewPlaybackSession();
             RefreshTimelineUi();
             RefreshManualZoomUi();
+            RefreshWebcamLayoutUi();
             RequestStillPreview(PlayheadSlider.Value * 1000.0);
             ExportStatusText.Text = "Edits saved.";
         }
@@ -1263,6 +1469,7 @@ public sealed partial class ExportWindow : Window
         }
 
         RefreshManualZoomUi();
+        RefreshWebcamLayoutUi();
     }
 
     private void OnPreviewPlaybackTick(object? sender, object e)
@@ -1612,6 +1819,92 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private async Task AddWebcamLayoutEventAsync()
+    {
+        if (_sessionData is null || !HasWebcamLayoutAuthoring)
+            return;
+
+        double editedDurationMs = GetEditedDurationMs();
+        if (editedDurationMs <= 0)
+            return;
+
+        double startMs = ClampEditedMs(PlayheadSlider.Value * 1000.0, editedDurationMs);
+        WebcamLayoutEvent? existingEvent = FindEnabledWebcamLayoutEventContaining(startMs);
+        if (existingEvent is not null)
+        {
+            _selectedWebcamLayoutEventId = existingEvent.Id;
+            RefreshWebcamLayoutUi();
+            ExportStatusText.Text = "A webcam layout range already covers the current playhead.";
+            return;
+        }
+
+        double nextStartMs = _sessionData.WebcamLayout.Events
+            .Where(webcamEvent => webcamEvent.Enabled && webcamEvent.EditedStartMs > startMs)
+            .OrderBy(webcamEvent => webcamEvent.EditedStartMs)
+            .Select(webcamEvent => webcamEvent.EditedStartMs)
+            .FirstOrDefault(editedDurationMs);
+
+        double defaultDurationMs = Math.Min(1000.0, Math.Max(0, nextStartMs - startMs));
+        if (defaultDurationMs < 0.001)
+        {
+            ExportStatusText.Text = "No space is available at the current playhead for a webcam layout range.";
+            return;
+        }
+
+        double endMs = Math.Min(nextStartMs, startMs + defaultDurationMs);
+
+        string eventId = Guid.NewGuid().ToString("N");
+        var webcamEvent = new WebcamLayoutEvent
+        {
+            Id = eventId,
+            Enabled = true,
+            EditedStartMs = startMs,
+            EditedEndMs = endMs,
+            Mode = WebcamLayoutMode.FullScreen,
+        };
+
+        await ApplyWebcamLayoutEditAsync(
+            document => WebcamLayoutEditOperations.AddEvent(document, webcamEvent),
+            "Webcam layout range added.",
+            eventId);
+    }
+
+    private async Task ApplyWebcamLayoutEditAsync(
+        Func<WebcamLayoutDocument, WebcamLayoutDocument> edit,
+        string successMessage,
+        string? preferredSelectionId = null)
+    {
+        if (_sessionData is null)
+            return;
+
+        try
+        {
+            PausePreviewPlayback();
+            WebcamLayoutDocument updated = edit(_sessionData.WebcamLayout);
+            updated.Save(_sessionDir);
+            _sessionData.WebcamLayout = updated;
+
+            _selectedWebcamLayoutEventId = preferredSelectionId is not null
+                ? updated.Events.FirstOrDefault(webcamEvent => string.Equals(webcamEvent.Id, preferredSelectionId, StringComparison.Ordinal))?.Id
+                : _selectedWebcamLayoutEventId;
+
+            if (_selectedWebcamLayoutEventId is null
+                || updated.Events.All(webcamEvent => !string.Equals(webcamEvent.Id, _selectedWebcamLayoutEventId, StringComparison.Ordinal)))
+            {
+                _selectedWebcamLayoutEventId = updated.Events.FirstOrDefault()?.Id;
+            }
+
+            InvalidatePreviewPlaybackSession();
+            RefreshWebcamLayoutUi();
+            RequestStillPreview(PlayheadSlider.Value * 1000.0);
+            ExportStatusText.Text = successMessage;
+        }
+        catch (Exception ex)
+        {
+            ExportStatusText.Text = $"Webcam layout edit failed: {ex.Message}";
+        }
+    }
+
     private void RefreshManualZoomUi()
     {
         if (!_ready)
@@ -1687,6 +1980,79 @@ public sealed partial class ExportWindow : Window
 
         RenderManualZoomTimeline();
         UpdateManualZoomOverlay();
+    }
+
+    private void RefreshWebcamLayoutUi()
+    {
+        if (!_ready)
+            return;
+
+        bool hasAuthoring = HasWebcamLayoutAuthoring;
+        WebcamLayoutTimelineSection.Visibility = hasAuthoring ? Visibility.Visible : Visibility.Collapsed;
+        WebcamLayoutDetailSection.Visibility = hasAuthoring ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!hasAuthoring)
+            return;
+
+        WebcamLayoutDocument? document = _sessionData?.WebcamLayout;
+        int eventCount = document?.Events.Count ?? 0;
+        bool hasSelection = document is not null
+            && _selectedWebcamLayoutEventId is not null
+            && document.Events.Any(webcamEvent => string.Equals(webcamEvent.Id, _selectedWebcamLayoutEventId, StringComparison.Ordinal));
+
+        if (!hasSelection)
+            _selectedWebcamLayoutEventId = document?.Events.FirstOrDefault()?.Id;
+
+        WebcamLayoutEvent? selectedEvent = GetSelectedWebcamLayoutEvent();
+
+        _isWebcamLayoutUiUpdating = true;
+        try
+        {
+            double durationSeconds = GetEditedDurationSeconds();
+            WebcamLayoutStartBox.Maximum = durationSeconds;
+            WebcamLayoutEndBox.Maximum = durationSeconds;
+
+            bool isEventSelected = selectedEvent is not null;
+            AddWebcamLayoutEventButton.IsEnabled = document is not null;
+            WebcamLayoutStartBox.IsEnabled = isEventSelected;
+            WebcamLayoutEndBox.IsEnabled = isEventSelected;
+            WebcamLayoutModeCombo.IsEnabled = isEventSelected;
+            DeleteWebcamLayoutEventButton.IsEnabled = isEventSelected;
+            ClearWebcamLayoutEventsButton.IsEnabled = eventCount > 0;
+
+            if (selectedEvent is null)
+            {
+                WebcamLayoutSelectionText.Text = eventCount == 0
+                    ? "No webcam layout range selected."
+                    : "Select a range from the timeline lane.";
+                WebcamLayoutStartBox.Value = 0;
+                WebcamLayoutEndBox.Value = 0;
+                WebcamLayoutModeCombo.SelectedIndex = 0;
+            }
+            else
+            {
+                WebcamLayoutSelectionText.Text =
+                    $"Selected range: {selectedEvent.EditedStartMs / 1000.0:F2}s - {selectedEvent.EditedEndMs / 1000.0:F2}s • {FormatWebcamLayoutModeLabel(selectedEvent.Mode)}";
+                WebcamLayoutStartBox.Value = selectedEvent.EditedStartMs / 1000.0;
+                WebcamLayoutEndBox.Value = selectedEvent.EditedEndMs / 1000.0;
+                WebcamLayoutModeCombo.SelectedIndex = (int)selectedEvent.Mode;
+            }
+
+            WebcamLayoutTimingSummaryText.Text = selectedEvent is null
+                ? "The selected mode applies from the start to the end timestamp, then returns to Picture-in-Picture."
+                : $"{FormatWebcamLayoutModeLabel(selectedEvent.Mode)} applies from {selectedEvent.EditedStartMs / 1000.0:F2}s to {selectedEvent.EditedEndMs / 1000.0:F2}s, then returns to Picture-in-Picture.";
+
+            WebcamLayoutLaneSummaryText.Text = eventCount == 0
+                ? "No webcam layout ranges"
+                : $"{eventCount} webcam layout range(s)";
+            WebcamLayoutTimelineEmptyText.Visibility = eventCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _isWebcamLayoutUiUpdating = false;
+        }
+
+        RenderWebcamLayoutTimeline();
     }
 
     private void RenderManualZoomTimeline()
@@ -1780,6 +2146,93 @@ public sealed partial class ExportWindow : Window
         }
     }
 
+    private void RenderWebcamLayoutTimeline()
+    {
+        WebcamLayoutTimelineCanvas.Children.Clear();
+
+        WebcamLayoutDocument? document = _sessionData?.WebcamLayout;
+        if (document is null || document.Events.Count == 0)
+            return;
+
+        double canvasWidth = WebcamLayoutTimelineCanvas.ActualWidth;
+        double canvasHeight = WebcamLayoutTimelineCanvas.Height;
+        double durationMs = GetEditedDurationMs();
+        if (canvasWidth <= 1 || durationMs <= 0)
+            return;
+
+        foreach (WebcamLayoutEvent webcamEvent in document.Events.OrderBy(webcamEvent => webcamEvent.EditedStartMs))
+        {
+            double previewStartMs = string.Equals(webcamEvent.Id, _webcamLayoutTimelineDragEventId, StringComparison.Ordinal)
+                && _webcamLayoutTimelinePreviewStartMs.HasValue
+                ? _webcamLayoutTimelinePreviewStartMs.Value
+                : webcamEvent.EditedStartMs;
+            double previewEndMs = string.Equals(webcamEvent.Id, _webcamLayoutTimelineDragEventId, StringComparison.Ordinal)
+                && _webcamLayoutTimelinePreviewEndMs.HasValue
+                ? _webcamLayoutTimelinePreviewEndMs.Value
+                : webcamEvent.EditedEndMs;
+            bool isSelected = string.Equals(webcamEvent.Id, _selectedWebcamLayoutEventId, StringComparison.Ordinal);
+            double left = (previewStartMs / durationMs) * canvasWidth;
+            double width = Math.Max(36, ((previewEndMs - previewStartMs) / durationMs) * canvasWidth);
+            width = Math.Min(width, canvasWidth - left);
+
+            var container = new Grid
+            {
+                Width = width,
+                Height = Math.Max(36, canvasHeight - 8),
+                Tag = webcamEvent.Id,
+            };
+
+            var body = new Border
+            {
+                Tag = new WebcamLayoutTimelineInteraction(webcamEvent.Id, WebcamLayoutTimelineDragMode.Move),
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(isSelected ? Colors.MediumSeaGreen : Colors.SteelBlue),
+                BorderBrush = new SolidColorBrush(Colors.White),
+                BorderThickness = isSelected ? new Thickness(2) : new Thickness(1),
+                Padding = new Thickness(10, 4, 10, 4),
+                Child = new TextBlock
+                {
+                    Text = $"{previewStartMs / 1000.0:F1}s - {previewEndMs / 1000.0:F1}s • {FormatWebcamLayoutModeLabel(webcamEvent.Mode)}",
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = new SolidColorBrush(Colors.White),
+                    FontSize = 10,
+                    Margin = new Thickness(8, 0, 8, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                },
+            };
+            body.PointerPressed += OnWebcamLayoutTimelineInteractionPressed;
+
+            var leftHandle = new Border
+            {
+                Tag = new WebcamLayoutTimelineInteraction(webcamEvent.Id, WebcamLayoutTimelineDragMode.ResizeStart),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(6, 0, 0, 6),
+            };
+            leftHandle.PointerPressed += OnWebcamLayoutTimelineInteractionPressed;
+
+            var rightHandle = new Border
+            {
+                Tag = new WebcamLayoutTimelineInteraction(webcamEvent.Id, WebcamLayoutTimelineDragMode.ResizeEnd),
+                Width = 8,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(160, 255, 255, 255)),
+                CornerRadius = new CornerRadius(0, 6, 6, 0),
+            };
+            rightHandle.PointerPressed += OnWebcamLayoutTimelineInteractionPressed;
+
+            container.Children.Add(body);
+            container.Children.Add(leftHandle);
+            container.Children.Add(rightHandle);
+
+            Canvas.SetLeft(container, left);
+            Canvas.SetTop(container, 4);
+            WebcamLayoutTimelineCanvas.Children.Add(container);
+        }
+    }
+
     private void OnManualZoomTimelineInteractionPressed(object sender, PointerRoutedEventArgs e)
     {
         if (_sessionData is null || sender is not FrameworkElement element || element.Tag is not ManualZoomTimelineInteraction interaction)
@@ -1804,6 +2257,38 @@ public sealed partial class ExportWindow : Window
         e.Handled = true;
     }
 
+    private void OnWebcamLayoutTimelineInteractionPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_sessionData is null || sender is not FrameworkElement element)
+            return;
+
+        WebcamLayoutTimelineInteraction interaction = element.Tag is WebcamLayoutTimelineInteraction directInteraction
+            ? directInteraction
+            : element.Parent is FrameworkElement parent && parent.Tag is WebcamLayoutTimelineInteraction parentInteraction
+                ? parentInteraction
+                : default;
+        if (string.IsNullOrWhiteSpace(interaction.EventId))
+            return;
+
+        WebcamLayoutEvent? webcamEvent = _sessionData.WebcamLayout.Events
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, interaction.EventId, StringComparison.Ordinal));
+        if (webcamEvent is null)
+            return;
+
+        _selectedWebcamLayoutEventId = interaction.EventId;
+        _webcamLayoutTimelineDragEventId = interaction.EventId;
+        _webcamLayoutTimelineDragMode = interaction.Mode;
+        _webcamLayoutTimelineDragStartPoint = e.GetCurrentPoint(WebcamLayoutTimelineCanvas).Position;
+        _webcamLayoutTimelineDragOriginalStartMs = webcamEvent.EditedStartMs;
+        _webcamLayoutTimelineDragOriginalEndMs = webcamEvent.EditedEndMs;
+        _webcamLayoutTimelinePreviewStartMs = webcamEvent.EditedStartMs;
+        _webcamLayoutTimelinePreviewEndMs = webcamEvent.EditedEndMs;
+        _isWebcamLayoutTimelineDragging = true;
+        WebcamLayoutTimelineCanvas.CapturePointer(e.Pointer);
+        RefreshWebcamLayoutUi();
+        e.Handled = true;
+    }
+
     private ManualZoomRegion? GetSelectedManualZoomRegion()
     {
         if (_sessionData?.ManualZoom is null || _selectedManualZoomRegionId is null)
@@ -1811,6 +2296,15 @@ public sealed partial class ExportWindow : Window
 
         return _sessionData.ManualZoom.Regions
             .FirstOrDefault(region => string.Equals(region.Id, _selectedManualZoomRegionId, StringComparison.Ordinal));
+    }
+
+    private WebcamLayoutEvent? GetSelectedWebcamLayoutEvent()
+    {
+        if (_sessionData?.WebcamLayout is null || _selectedWebcamLayoutEventId is null)
+            return null;
+
+        return _sessionData.WebcamLayout.Events
+            .FirstOrDefault(webcamEvent => string.Equals(webcamEvent.Id, _selectedWebcamLayoutEventId, StringComparison.Ordinal));
     }
 
     private void UpdateManualZoomOverlay()
@@ -1884,6 +2378,19 @@ public sealed partial class ExportWindow : Window
         _manualZoomTimelinePreviewEndMs = null;
         ManualZoomTimelineCanvas.ReleasePointerCaptures();
         RenderManualZoomTimeline();
+    }
+
+    private void EndWebcamLayoutTimelineDrag()
+    {
+        _isWebcamLayoutTimelineDragging = false;
+        _webcamLayoutTimelineDragEventId = null;
+        _webcamLayoutTimelineDragMode = WebcamLayoutTimelineDragMode.None;
+        _webcamLayoutTimelinePreviewStartMs = null;
+        _webcamLayoutTimelinePreviewEndMs = null;
+        _webcamLayoutTimelineDragOriginalStartMs = 0;
+        _webcamLayoutTimelineDragOriginalEndMs = 0;
+        WebcamLayoutTimelineCanvas.ReleasePointerCaptures();
+        RenderWebcamLayoutTimeline();
     }
 
     private void EndManualZoomOverlayDrag()
@@ -2279,6 +2786,7 @@ public sealed partial class ExportWindow : Window
             BackgroundColorTextBox.Header = "Hex Color";
         PaddingValueText.Text = $"{(int)PaddingSlider.Value} px";
         CornerValueText.Text = $"{(int)CornerRadiusSlider.Value} px";
+        CursorScaleValueText.Text = $"{CursorScaleSlider.Value:F1}x";
         ZoomValueText.Text = $"{ZoomLevelSlider.Value:F1}x";
         ZoomAnimationStyleCombo.IsEnabled = ZoomToggle.IsOn;
         ZoomAnimationSpeedCombo.IsEnabled = ZoomToggle.IsOn;
@@ -2294,6 +2802,9 @@ public sealed partial class ExportWindow : Window
         ContentMaskHeightValueText.Text = $"{ContentMaskHeightSlider.Value:F0}%";
         ContentMaskOpacityValueText.Text = $"{ContentMaskOpacitySlider.Value:F0}%";
         BitrateValueText.Text = $"{(int)BitrateSlider.Value} Mbps";
+        ClickIndicatorStyleCombo.IsEnabled = ClickIndicatorToggle.IsOn;
+        ClearCustomCursorButton.IsEnabled = !string.IsNullOrWhiteSpace(CustomCursorImagePathTextBox.Text);
+        CustomCursorHotspotCombo.IsEnabled = !string.IsNullOrWhiteSpace(CustomCursorImagePathTextBox.Text);
         MotionBlurModeCombo.IsEnabled = MotionBlurToggle.IsOn;
         MotionBlurIntensitySlider.IsEnabled = MotionBlurToggle.IsOn;
         MotionBlurValueText.Text = $"{MotionBlurIntensitySlider.Value * 100:F0}%";
@@ -2482,6 +2993,26 @@ public sealed partial class ExportWindow : Window
         RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
+    private void ApplyCustomCursorSelection(string? path)
+    {
+        bool previousSyncState = _isSyncingSettingsUi;
+        _isSyncingSettingsUi = true;
+        try
+        {
+            CustomCursorImagePathTextBox.Text = path ?? string.Empty;
+        }
+        finally
+        {
+            _isSyncingSettingsUi = previousSyncState;
+        }
+
+        CaptureSettingsFromControls(trackPresetDirty: true);
+        RefreshDisplayState();
+        PausePreviewPlayback();
+        InvalidatePreviewPlaybackSession();
+        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
     private static string SanitizeFileName(string value)
     {
         char[] invalidChars = Path.GetInvalidFileNameChars();
@@ -2588,10 +3119,33 @@ public sealed partial class ExportWindow : Window
         return Math.Clamp(value, minimum, maximum);
     }
 
+    private bool HasWebcamLayoutAuthoring
+        => _sessionData?.WebcamVideoPath is not null && _sessionData.Metadata.WebcamCaptured;
+
+    private WebcamLayoutEvent? FindEnabledWebcamLayoutEventContaining(double timestampMs)
+        => _sessionData?.WebcamLayout.Events.FirstOrDefault(webcamEvent =>
+            webcamEvent.Enabled
+            && timestampMs >= webcamEvent.EditedStartMs - 0.0001
+            && timestampMs < webcamEvent.EditedEndMs + 0.0001);
+
+    private static string FormatWebcamLayoutModeLabel(WebcamLayoutMode mode) => mode switch
+    {
+        WebcamLayoutMode.PictureInPicture => "PiP",
+        WebcamLayoutMode.Hidden => "Hidden",
+        WebcamLayoutMode.FullScreen => "FullScreen",
+        _ => mode.ToString(),
+    };
+
     private bool ShouldRefreshPreviewForSettingChange(object sender)
         => ReferenceEquals(sender, BackgroundColorTextBox)
         || ReferenceEquals(sender, BackgroundImageToggle)
         || ReferenceEquals(sender, BackgroundImageFitCombo)
+        || ReferenceEquals(sender, CursorScaleSlider)
+        || ReferenceEquals(sender, CursorSmoothingToggle)
+        || ReferenceEquals(sender, ClickIndicatorToggle)
+        || ReferenceEquals(sender, ClickIndicatorStyleCombo)
+        || ReferenceEquals(sender, CursorIdleHideToggle)
+        || ReferenceEquals(sender, CustomCursorHotspotCombo)
         || ReferenceEquals(sender, ZoomToggle)
         || ReferenceEquals(sender, ZoomLevelSlider)
         || ReferenceEquals(sender, ZoomAnimationStyleCombo)

@@ -1,4 +1,5 @@
 using ScreenStudio.Core.Compositing;
+using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
 
@@ -44,6 +45,7 @@ public sealed class FrameCompositorContentMaskTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         var masked = GetPixel(output, compositor.CanvasWidth, 50, 50);
@@ -98,6 +100,7 @@ public sealed class FrameCompositorContentMaskTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         var sample = GetPixel(output, compositor.CanvasWidth, 50, 50);
@@ -153,6 +156,7 @@ public sealed class FrameCompositorContentMaskTests
             ReadOnlySpan<ClickIndicatorState>.Empty,
             null,
             ReadOnlySpan<byte>.Empty,
+            WebcamLayoutMode.PictureInPicture,
             output);
 
         var masked = GetPixel(output, compositor.CanvasWidth, 50, 50);
