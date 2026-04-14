@@ -64,6 +64,13 @@ public sealed partial class ExportWindow : Window
         ResizeEnd,
     }
 
+    private enum ReusablePresetImportResolution
+    {
+        Cancel,
+        ReplaceExisting,
+        ImportAsCopy,
+    }
+
     private enum CropOverlayDragMode
     {
         None,
@@ -1251,13 +1258,42 @@ public sealed partial class ExportWindow : Window
 
         try
         {
-            var imported = _presetStore.ImportFromFile(file.Path);
-            ApplyReusablePresetDocument(imported, $"Imported preset \"{imported.Name}\".");
-        RequestStillPreview(PlayheadSlider.Value * 1000.0);
+            var preview = _presetStore.PreviewImportFromFile(file.Path);
+            ExportPresetSummary? conflictingPreset = _presetSummaries
+                .FirstOrDefault(p => string.Equals(p.Name, preview.Document.Name, StringComparison.OrdinalIgnoreCase));
+
+            ExportPresetDocument imported;
+            string actionLabel;
+            if (conflictingPreset is not null)
+            {
+                ReusablePresetImportResolution resolution = await PromptForReusablePresetImportResolutionAsync(conflictingPreset.Name);
+                if (resolution == ReusablePresetImportResolution.Cancel)
+                    return;
+
+                if (resolution == ReusablePresetImportResolution.ReplaceExisting)
+                {
+                    imported = _presetStore.ReplaceFromImportPreview(conflictingPreset.PresetId, preview);
+                    actionLabel = "Replaced";
+                }
+                else
+                {
+                    imported = _presetStore.ImportPreviewAsCopy(preview);
+                    actionLabel = "Imported";
+                }
+            }
+            else
+            {
+                imported = _presetStore.ImportPreviewAsCopy(preview);
+                actionLabel = "Imported";
+            }
+
+            ApplyReusablePresetDocument(imported, BuildReusablePresetImportStatus(actionLabel, imported.Name, preview.Warnings));
+            RequestStillPreview(PlayheadSlider.Value * 1000.0);
         }
         catch (Exception ex)
         {
             SetReusablePresetStatus($"Preset import failed: {ex.Message}");
+            await ShowPresetImportErrorAsync(ex);
         }
     }
 
@@ -1343,10 +1379,17 @@ public sealed partial class ExportWindow : Window
         if (file is null)
             return;
 
+        if (File.Exists(file.Path))
+        {
+            bool confirmed = await ConfirmOverwriteReusablePresetExportAsync(Path.GetFileName(file.Path));
+            if (!confirmed)
+                return;
+        }
+
         try
         {
             var exported = _presetStore.ExportToFile(_selectedReusablePresetId, file.Path);
-            SetReusablePresetStatus($"Exported preset \"{exported.Name}\".");
+            SetReusablePresetStatus($"Exported preset \"{exported.Name}\" to file.");
         }
         catch (Exception ex)
         {
@@ -3980,6 +4023,87 @@ public sealed partial class ExportWindow : Window
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
+    private async Task<bool> ConfirmOverwriteReusablePresetExportAsync(string fileName)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Overwrite preset file",
+            Content = $"Replace \"{fileName}\" with the selected reusable preset export?",
+            PrimaryButtonText = "Replace",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootGrid.XamlRoot,
+        };
+
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async Task<ReusablePresetImportResolution> PromptForReusablePresetImportResolutionAsync(string presetName)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "Preset already exists",
+            Content = $"A reusable preset named \"{presetName}\" already exists. Replace that preset or import this file as a copy?",
+            PrimaryButtonText = "Replace Existing",
+            SecondaryButtonText = "Import as Copy",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootGrid.XamlRoot,
+        };
+
+        ContentDialogResult result = await dialog.ShowAsync();
+        return result switch
+        {
+            ContentDialogResult.Primary => ReusablePresetImportResolution.ReplaceExisting,
+            ContentDialogResult.Secondary => ReusablePresetImportResolution.ImportAsCopy,
+            _ => ReusablePresetImportResolution.Cancel,
+        };
+    }
+
+    private async Task ShowPresetImportErrorAsync(Exception exception)
+    {
+        string title;
+        string message;
+
+        switch (exception)
+        {
+            case FileNotFoundException:
+            case DirectoryNotFoundException:
+            case UnauthorizedAccessException:
+            case IOException:
+                title = "Couldn't read preset file";
+                message = exception.Message;
+                break;
+            case System.Text.Json.JsonException:
+                title = "Preset file is not valid JSON";
+                message = "The selected file could not be parsed as a portable preset.";
+                break;
+            case InvalidDataException invalidDataException when invalidDataException.Message.Contains("Unsupported preset schema version", StringComparison.OrdinalIgnoreCase):
+                title = "Unsupported preset version";
+                message = "This preset was created by a newer unsupported version.";
+                break;
+            case InvalidDataException:
+                title = "Preset file is invalid";
+                message = exception.Message;
+                break;
+            default:
+                title = "Preset import failed";
+                message = exception.Message;
+                break;
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootGrid.XamlRoot,
+        };
+
+        await dialog.ShowAsync();
+    }
+
     private void InitializePicker(object picker)
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -4057,6 +4181,15 @@ public sealed partial class ExportWindow : Window
             .Trim();
 
         return sanitized.Length == 0 ? "screenstudio-preset" : sanitized;
+    }
+
+    private static string BuildReusablePresetImportStatus(string actionLabel, string presetName, IReadOnlyList<string> warnings)
+    {
+        string status = $"{actionLabel} preset \"{presetName}\".";
+        if (warnings.Count == 0)
+            return status;
+
+        return $"{status} {string.Join(" ", warnings)}";
     }
 
     private void NormalizeFocusRegionControls()

@@ -1,6 +1,7 @@
 using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.Presets;
+using System.Text.Json;
 
 namespace ScreenStudio.Core.Tests;
 
@@ -200,6 +201,138 @@ public sealed class ExportPresetStoreTests
         Assert.NotEqual(exported.PresetId, imported.PresetId);
         Assert.Equal("Shared Preset (Imported)", imported.Name);
         Assert.Equal(PlatformExportPreset.Custom, imported.Settings.PlatformExportPreset);
+    }
+
+    [Fact]
+    public void ImportPreviewAsCopy_RepeatedConflictAddsIncrementedSuffix()
+    {
+        using var sourceTemp = new TemporaryPresetDirectory();
+        using var targetTemp = new TemporaryPresetDirectory();
+        var sourceStore = new ExportPresetStore(sourceTemp.Path);
+        var targetStore = new ExportPresetStore(targetTemp.Path);
+
+        var exported = sourceStore.Create("Shared Preset", CreateSettings());
+        string exportPath = Path.Combine(sourceTemp.Path, "shared.json");
+        sourceStore.ExportToFile(exported.PresetId, exportPath);
+
+        targetStore.Create("Shared Preset", CreateSettings());
+        var firstPreview = targetStore.PreviewImportFromFile(exportPath);
+        var firstImported = targetStore.ImportPreviewAsCopy(firstPreview);
+        var secondPreview = targetStore.PreviewImportFromFile(exportPath);
+        var secondImported = targetStore.ImportPreviewAsCopy(secondPreview);
+
+        Assert.Equal("Shared Preset (Imported)", firstImported.Name);
+        Assert.Equal("Shared Preset (Imported 2)", secondImported.Name);
+    }
+
+    [Fact]
+    public void ReplaceFromImportPreview_OverwritesExistingLocalPresetWithoutCreatingDuplicate()
+    {
+        using var sourceTemp = new TemporaryPresetDirectory();
+        using var targetTemp = new TemporaryPresetDirectory();
+        var sourceStore = new ExportPresetStore(sourceTemp.Path);
+        var targetStore = new ExportPresetStore(targetTemp.Path);
+
+        var sourceSettings = CreateSettings();
+        sourceSettings.Padding = 128;
+        sourceSettings.OutputBitrateMbps = 42;
+        var exported = sourceStore.Create("Shared Preset", sourceSettings);
+        string exportPath = Path.Combine(sourceTemp.Path, "shared.json");
+        sourceStore.ExportToFile(exported.PresetId, exportPath);
+
+        var localSettings = CreateSettings();
+        localSettings.Padding = 24;
+        localSettings.OutputBitrateMbps = 10;
+        var local = targetStore.Create("Shared Preset", localSettings);
+
+        var preview = targetStore.PreviewImportFromFile(exportPath);
+        var replaced = targetStore.ReplaceFromImportPreview(local.PresetId, preview);
+        var list = targetStore.List();
+
+        Assert.Single(list.Presets);
+        Assert.Equal(local.PresetId, replaced.PresetId);
+        Assert.Equal(local.Name, replaced.Name);
+        Assert.Equal(local.CreatedUtc, replaced.CreatedUtc);
+        Assert.True(replaced.UpdatedUtc >= local.UpdatedUtc);
+        Assert.Equal(128, replaced.Settings.Padding);
+        Assert.Equal(42, replaced.Settings.OutputBitrateMbps);
+        Assert.Equal(local.PresetId, targetStore.Load(local.PresetId).PresetId);
+    }
+
+    [Fact]
+    public void PreviewImportFromFile_NormalizesInvalidValues_AndReturnsWarnings()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+        string importPath = Path.Combine(temp.Path, "portable.json");
+
+        File.WriteAllText(importPath, """
+        {
+          "schemaVersion": 1,
+          "presetId": "portable",
+          "name": "Portable Preset",
+          "settings": {
+            "platformExportPreset": 3,
+            "outputBitrateMbps": -5,
+            "webcamSizePercent": 0.8,
+            "backgroundImagePath": "C:\\Images\\bg.png"
+          }
+        }
+        """);
+
+        var preview = store.PreviewImportFromFile(importPath);
+
+        Assert.Equal("Portable Preset", preview.Document.Name);
+        Assert.Equal(PlatformExportPreset.Custom, preview.Document.Settings.PlatformExportPreset);
+        Assert.Equal(20, preview.Document.Settings.OutputBitrateMbps);
+        Assert.Equal(0.20f, preview.Document.Settings.WebcamSizePercent);
+        Assert.Equal(80, preview.Document.Settings.Padding);
+        Assert.Contains(preview.Warnings, warning => warning.Contains("out-of-range numeric values", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(preview.Warnings, warning => warning.Contains("local asset paths", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void PreviewImportFromFile_ThrowsWhenRequiredFieldsAreMissing()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+        string importPath = Path.Combine(temp.Path, "broken.json");
+
+        File.WriteAllText(importPath, """
+        {
+          "schemaVersion": 1,
+          "presetId": "portable",
+          "name": "   ",
+          "settings": {
+            "padding": 12
+          }
+        }
+        """);
+
+        var ex = Assert.Throws<InvalidDataException>(() => store.PreviewImportFromFile(importPath));
+        Assert.Contains("Preset name is required", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PreviewImportFromFile_ThrowsOnUnsupportedSchemaVersion()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+        string importPath = Path.Combine(temp.Path, "future.json");
+
+        File.WriteAllText(importPath, """
+        {
+          "schemaVersion": 99,
+          "presetId": "portable",
+          "name": "Portable Preset",
+          "settings": {
+            "padding": 12
+          }
+        }
+        """);
+
+        var ex = Assert.Throws<InvalidDataException>(() => store.PreviewImportFromFile(importPath));
+        Assert.Contains("Unsupported preset schema version", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -5,6 +5,8 @@ namespace ScreenStudio.Core.Presets;
 
 public sealed class ExportPresetStore
 {
+    private sealed record ValidatedPreset(ExportPresetDocument Document, IReadOnlyList<string> Warnings);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -71,6 +73,7 @@ public sealed class ExportPresetStore
     {
         string normalizedName = NormalizeName(name);
         EnsureUniqueName(normalizedName);
+        var normalizedSettings = ExportPresetDocument.NormalizeSettingsForStorageWithWarnings(settings);
 
         string presetId = Guid.NewGuid().ToString("N");
         DateTime now = DateTime.UtcNow;
@@ -80,7 +83,7 @@ public sealed class ExportPresetStore
             Name = normalizedName,
             CreatedUtc = now,
             UpdatedUtc = now,
-            Settings = ExportPresetDocument.NormalizeSettingsForStorage(settings),
+            Settings = normalizedSettings.Settings,
         };
 
         WriteDocument(document);
@@ -90,6 +93,7 @@ public sealed class ExportPresetStore
     public ExportPresetDocument Update(string presetId, ExportSettings settings)
     {
         var existing = Load(presetId);
+        var normalizedSettings = ExportPresetDocument.NormalizeSettingsForStorageWithWarnings(settings);
         var updated = new ExportPresetDocument
         {
             SchemaVersion = existing.SchemaVersion,
@@ -97,7 +101,7 @@ public sealed class ExportPresetStore
             Name = existing.Name,
             CreatedUtc = existing.CreatedUtc,
             UpdatedUtc = DateTime.UtcNow,
-            Settings = ExportPresetDocument.NormalizeSettingsForStorage(settings),
+            Settings = normalizedSettings.Settings,
         };
 
         WriteDocument(updated);
@@ -105,6 +109,9 @@ public sealed class ExportPresetStore
     }
 
     public ExportPresetDocument ImportFromFile(string sourcePath)
+        => ImportPreviewAsCopy(PreviewImportFromFile(sourcePath));
+
+    public ExportPresetImportPreview PreviewImportFromFile(string sourcePath)
     {
         if (string.IsNullOrWhiteSpace(sourcePath))
             throw new ArgumentException("Source path is required.", nameof(sourcePath));
@@ -112,21 +119,47 @@ public sealed class ExportPresetStore
         if (!File.Exists(sourcePath))
             throw new FileNotFoundException("Preset import file was not found.", sourcePath);
 
-        var imported = ReadDocument(sourcePath);
-        string importedName = GetAvailableImportedName(imported.Name);
+        var imported = ReadDocumentWithWarnings(sourcePath);
+        return new ExportPresetImportPreview(imported.Document.Clone(), imported.Warnings.ToArray());
+    }
+
+    public ExportPresetDocument ImportPreviewAsCopy(ExportPresetImportPreview preview)
+    {
+        ArgumentNullException.ThrowIfNull(preview);
+
+        string importedName = GetAvailableImportedName(preview.Document.Name);
         DateTime now = DateTime.UtcNow;
         var localDocument = new ExportPresetDocument
         {
-            SchemaVersion = Math.Min(imported.SchemaVersion, ExportPresetDocument.CurrentSchemaVersion),
+            SchemaVersion = Math.Min(preview.Document.SchemaVersion, ExportPresetDocument.CurrentSchemaVersion),
             PresetId = Guid.NewGuid().ToString("N"),
             Name = importedName,
             CreatedUtc = now,
             UpdatedUtc = now,
-            Settings = ExportPresetDocument.NormalizeSettingsForStorage(imported.Settings),
+            Settings = preview.Document.Settings.Clone(),
         };
 
         WriteDocument(localDocument);
         return localDocument.Clone();
+    }
+
+    public ExportPresetDocument ReplaceFromImportPreview(string presetId, ExportPresetImportPreview preview)
+    {
+        ArgumentNullException.ThrowIfNull(preview);
+
+        var existing = Load(presetId);
+        var updated = new ExportPresetDocument
+        {
+            SchemaVersion = existing.SchemaVersion,
+            PresetId = existing.PresetId,
+            Name = existing.Name,
+            CreatedUtc = existing.CreatedUtc,
+            UpdatedUtc = DateTime.UtcNow,
+            Settings = preview.Document.Settings.Clone(),
+        };
+
+        WriteDocument(updated);
+        return updated.Clone();
     }
 
     public ExportPresetDocument ExportToFile(string presetId, string destinationPath)
@@ -147,6 +180,9 @@ public sealed class ExportPresetStore
     }
 
     private ExportPresetDocument ReadDocument(string path)
+        => ReadDocumentWithWarnings(path).Document;
+
+    private ValidatedPreset ReadDocumentWithWarnings(string path)
     {
         using var stream = File.OpenRead(path);
         var document = JsonSerializer.Deserialize<ExportPresetDocument>(stream, JsonOptions)
@@ -162,7 +198,7 @@ public sealed class ExportPresetStore
         WriteDocumentToPath(document, GetPresetPath(document.PresetId));
     }
 
-    private ExportPresetDocument Validate(ExportPresetDocument document)
+    private ValidatedPreset Validate(ExportPresetDocument document)
     {
         if (document.SchemaVersion <= 0 || document.SchemaVersion > ExportPresetDocument.CurrentSchemaVersion)
             throw new InvalidDataException($"Unsupported preset schema version '{document.SchemaVersion}'.");
@@ -176,15 +212,16 @@ public sealed class ExportPresetStore
         if (document.Settings is null)
             throw new InvalidDataException("Preset settings are required.");
 
-        return new ExportPresetDocument
+        var normalizedSettings = ExportPresetDocument.NormalizeSettingsForStorageWithWarnings(document.Settings);
+        return new ValidatedPreset(new ExportPresetDocument
         {
             SchemaVersion = document.SchemaVersion,
             PresetId = document.PresetId,
             Name = document.Name.Trim(),
             CreatedUtc = document.CreatedUtc,
             UpdatedUtc = document.UpdatedUtc,
-            Settings = document.Settings.Clone(),
-        };
+            Settings = normalizedSettings.Settings,
+        }, normalizedSettings.Warnings);
     }
 
     private void EnsureUniqueName(string name)

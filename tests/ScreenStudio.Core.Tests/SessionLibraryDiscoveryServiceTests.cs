@@ -88,6 +88,40 @@ public sealed class SessionLibraryDiscoveryServiceTests
     }
 
     [Fact]
+    public void IsSessionDirectoryOpenable_ReturnsTrue_ForValidSession()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 4_000, width: 1920, height: 1080);
+
+        Assert.True(SessionLibraryDiscoveryService.IsSessionDirectoryOpenable(sessionDir));
+    }
+
+    [Fact]
+    public void IsSessionDirectoryOpenable_ReturnsFalse_ForIncompleteSessionDirectory()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 4_000, width: 1920, height: 1080);
+
+        Assert.True(Directory.Exists(sessionDir));
+        Assert.False(SessionLibraryDiscoveryService.IsSessionDirectoryOpenable(sessionDir));
+    }
+
+    [Fact]
+    public void IsSessionDirectoryOpenable_ReturnsFalse_ForCorruptSessionDirectory()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        File.WriteAllText(Path.Combine(sessionDir, SessionStoragePaths.SessionMetadataFileName), "{ broken json");
+
+        Assert.True(Directory.Exists(sessionDir));
+        Assert.False(SessionLibraryDiscoveryService.IsSessionDirectoryOpenable(sessionDir));
+    }
+
+    [Fact]
     public void Discover_SortsNewestFirst_UsingMetadataStartTime()
     {
         using var temp = new TemporaryDirectory();

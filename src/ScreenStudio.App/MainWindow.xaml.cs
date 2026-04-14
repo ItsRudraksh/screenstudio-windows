@@ -30,6 +30,7 @@ public sealed partial class MainWindow : Window
     private RecordingSession? _session;
     private DispatcherTimer? _statusTimer;
     private string _lastOutputDir = string.Empty;
+    private string _lastOpenableSessionDir = string.Empty;
     private IReadOnlyList<CameraDeviceInfo>? _availableCameras;
     private GraphicsCaptureItem? _selectedCaptureItem;
     private string? _initializedWebcamDeviceId;
@@ -182,6 +183,7 @@ public sealed partial class MainWindow : Window
 
             // Capture the output dir before disposing
             _lastOutputDir = _session.OutputDirectory;
+            RememberLastOpenableSessionDirectory(_lastOutputDir);
 
             StatusText.Text            = $"Saved — {_lastOutputDir}";
             WebcamStatusText.Text      = WebcamToggle.IsOn ? "Select a camera above" : "";
@@ -531,6 +533,7 @@ public sealed partial class MainWindow : Window
                 if (selection is not null)
                 {
                     _lastOutputDir = selection.SessionDir;
+                    RememberLastOpenableSessionDirectory(selection.SessionDir, selection.CanOpen);
                     SaveSessionLibrarySelection(selection.SessionDir);
                 }
                 else
@@ -642,6 +645,7 @@ public sealed partial class MainWindow : Window
         if (_selectedSessionEntry is not null)
         {
             _lastOutputDir = _selectedSessionEntry.SessionDir;
+            RememberLastOpenableSessionDirectory(_selectedSessionEntry.SessionDir, _selectedSessionEntry.CanOpen);
             SaveSessionLibrarySelection(_selectedSessionEntry.SessionDir);
         }
         else
@@ -772,9 +776,16 @@ public sealed partial class MainWindow : Window
         if (_selectedSessionEntry?.CanOpen == true)
             return _selectedSessionEntry.SessionDir;
 
-        return !string.IsNullOrWhiteSpace(_lastOutputDir) && Directory.Exists(_lastOutputDir)
-            ? _lastOutputDir
+        return SessionLibraryDiscoveryService.IsSessionDirectoryOpenable(_lastOpenableSessionDir)
+            ? _lastOpenableSessionDir
             : null;
+    }
+
+    private void RememberLastOpenableSessionDirectory(string? sessionDir, bool? canOpen = null)
+    {
+        bool isOpenable = canOpen ?? SessionLibraryDiscoveryService.IsSessionDirectoryOpenable(sessionDir);
+        if (isOpenable && !string.IsNullOrWhiteSpace(sessionDir))
+            _lastOpenableSessionDir = sessionDir;
     }
 
     private void OnOpenSelectedSession(object sender, RoutedEventArgs e)
