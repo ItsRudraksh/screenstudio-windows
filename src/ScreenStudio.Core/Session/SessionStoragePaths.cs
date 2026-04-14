@@ -1,0 +1,44 @@
+namespace ScreenStudio.Core.Session;
+
+public static class SessionStoragePaths
+{
+    public const string DefaultRootFolderName = "ScreenStudio";
+    public const string ScreenVideoFileName = "screen.mp4";
+    public const string SessionMetadataFileName = "session_metadata.json";
+    public const string WebcamVideoFileName = "webcam.mp4";
+    public const string SystemAudioFileName = "system_audio.wav";
+    public const string MicAudioFileName = "mic_audio.wav";
+    public const string TimelineEditsFileName = "timeline_edits.json";
+    public const string InitialExportSettingsFileName = "initial_export_settings.json";
+    public const string LibraryThumbnailFileName = "library_thumbnail.jpg";
+
+    public static string GetDefaultSessionRoot()
+        => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+            DefaultRootFolderName);
+
+    public static string GetSessionRoot(string? outputBaseDir)
+        => string.IsNullOrWhiteSpace(outputBaseDir)
+            ? GetDefaultSessionRoot()
+            : outputBaseDir;
+
+    public static string CreateTimestampedSessionDirectoryPath(string? outputBaseDir, DateTime localNow)
+        => Path.Combine(
+            GetSessionRoot(outputBaseDir),
+            localNow.ToString("yyyy-MM-dd_HH-mm-ss"));
+
+    public static string GetLibraryThumbnailPath(string sessionDir)
+        => Path.Combine(sessionDir, LibraryThumbnailFileName);
+
+    public static bool IsKnownSessionArtifact(string fileName)
+    {
+        return string.Equals(fileName, ScreenVideoFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, SessionMetadataFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, WebcamVideoFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, SystemAudioFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, MicAudioFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, TimelineEditsFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, InitialExportSettingsFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, LibraryThumbnailFileName, StringComparison.OrdinalIgnoreCase);
+    }
+}

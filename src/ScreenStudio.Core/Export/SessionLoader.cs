@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.PostProcessing;
+using ScreenStudio.Core.Models;
 using ScreenStudio.Core.Session;
 
 namespace ScreenStudio.Core.Export;
@@ -14,6 +15,7 @@ public sealed class RecordingSessionData
     public required string? MicAudioPath { get; init; }
     public required string? WebcamVideoPath { get; init; }
     public required SessionMetadata Metadata { get; init; }
+    public required ExportSettings? InitialExportSettings { get; init; }
     public required TimelineEditDocument TimelineEdits { get; set; }
     public required ManualZoomDocument ManualZoom { get; set; }
     public required WebcamLayoutDocument WebcamLayout { get; set; }
@@ -69,6 +71,7 @@ public static class SessionLoader
         string? systemAudioPath = TryGetFile(sessionDir, "system_audio.wav");
         string? micAudioPath    = TryGetFile(sessionDir, "mic_audio.wav");
         string? webcamVideoPath = TryGetFile(sessionDir, "webcam.mp4");
+        ExportSettings? initialExportSettings = TryLoadInitialExportSettings(sessionDir);
         TimelineEditDocument timelineEdits = TimelineEditDocument.LoadOrDefault(sessionDir, metadata.DurationMs);
         double editedDurationMs = TimelineValidator.Compile(timelineEdits).EditedDurationMs;
         ManualZoomDocument manualZoom = ManualZoomDocument.LoadOrDefault(sessionDir, metadata.DurationMs, editedDurationMs);
@@ -93,6 +96,7 @@ public static class SessionLoader
             MicAudioPath    = micAudioPath,
             WebcamVideoPath = webcamVideoPath,
             Metadata        = metadata,
+            InitialExportSettings = initialExportSettings,
             TimelineEdits = timelineEdits,
             ManualZoom = manualZoom,
             WebcamLayout = webcamLayout,
@@ -108,6 +112,22 @@ public static class SessionLoader
     {
         string path = Path.Combine(dir, filename);
         return File.Exists(path) ? path : null;
+    }
+
+    private static ExportSettings? TryLoadInitialExportSettings(string sessionDir)
+    {
+        string path = SessionProjectSettingsDocument.GetPath(sessionDir);
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            return SessionProjectSettingsDocument.Load(path).InitialExportSettings.Clone();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            return null;
+        }
     }
 
     private static CursorPoint[] LoadCursorEvents(string sessionDir)

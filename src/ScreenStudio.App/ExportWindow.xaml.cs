@@ -176,6 +176,7 @@ public sealed partial class ExportWindow : Window
         try
         {
             _sessionData = SessionLoader.Load(_sessionDir);
+            _currentSettings = _sessionData.InitialExportSettings?.Clone() ?? new ExportSettings();
             if (_sessionData.WebcamVideoPath != null && _sessionData.Metadata.WebcamCaptured)
             {
                 WebcamPipSection.Visibility = Visibility.Visible;

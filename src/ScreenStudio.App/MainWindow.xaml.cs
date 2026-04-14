@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.ObjectModel;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -6,6 +7,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using ScreenStudio.Core.Capture;
+using ScreenStudio.Core.Export;
+using ScreenStudio.Core.Models;
+using ScreenStudio.Core.Presets;
 using ScreenStudio.Core.Session;
 using Windows.Graphics.Capture;
 using Windows.Graphics.Imaging;
@@ -29,19 +33,43 @@ public sealed partial class MainWindow : Window
     private IReadOnlyList<CameraDeviceInfo>? _availableCameras;
     private GraphicsCaptureItem? _selectedCaptureItem;
     private string? _initializedWebcamDeviceId;
+    private ExportSettings _preRecordingSettings = new();
+    private IReadOnlyList<ExportPresetSummary> _preRecordingPresetSummaries = Array.Empty<ExportPresetSummary>();
+    private string? _selectedPreRecordingPresetId;
+    private bool _isSyncingProjectSettingsUi;
+    private bool _projectSettingsReady;
+    private bool _isRefreshingSessionLibrary;
+    private bool _isSyncingSessionLibrarySelection;
+    private SessionLibraryEntry? _selectedSessionEntry;
+    private SessionLibraryUiState _sessionLibraryUiState = new();
+    private readonly ObservableCollection<SessionLibraryEntry> _sessionLibraryEntries = new();
+    private int _sessionLibraryRefreshVersion;
 
     // UI thread dispatcher (used from non-UI threads to update controls)
     private readonly DispatcherQueue _dispatcher;
+    private readonly ExportPresetStore _presetStore;
+    private readonly PreRecordingProjectSettingsStore _preRecordingSettingsStore;
+    private readonly SessionLibraryDiscoveryService _sessionLibraryDiscoveryService;
+    private readonly SessionLibraryThumbnailProvider _sessionLibraryThumbnailProvider;
+    private readonly SessionLibraryUiStateStore _sessionLibraryUiStateStore;
 
     public MainWindow()
     {
         InitializeComponent();
 
         _dispatcher = DispatcherQueue.GetForCurrentThread();
+        _presetStore = ExportPresetStore.CreateDefault();
+        _preRecordingSettingsStore = PreRecordingProjectSettingsStore.CreateDefault();
+        _sessionLibraryDiscoveryService = SessionLibraryDiscoveryService.CreateDefault();
+        _sessionLibraryThumbnailProvider = new SessionLibraryThumbnailProvider();
+        _sessionLibraryUiStateStore = SessionLibraryUiStateStore.CreateDefault();
 
         // Expand window to a comfortable default size
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1100, 720));
         Title = "ScreenStudio — Capture";
+
+        InitializePreRecordingProjectSettings();
+        InitializeSessionLibrary();
 
         // Populate camera list asynchronously on startup
         _ = LoadCamerasAsync();
@@ -69,6 +97,8 @@ public sealed partial class MainWindow : Window
             // Enable record button
             RecordToggle.IsEnabled = true;
             StatusText.Text = $"Ready — {item.DisplayName} ({item.Size.Width}×{item.Size.Height})";
+            RefreshProjectSettingsSummary();
+            RefreshPrimaryActionStates();
 
             // Show preview image, hide placeholder
             PreviewPlaceholder.Visibility = Visibility.Collapsed;
@@ -104,17 +134,20 @@ public sealed partial class MainWindow : Window
         RecordToggle.IsEnabled     = false;
         PickTargetButton.IsEnabled = false;
         OpenFolderButton.IsEnabled = false;
+        ExportButton.IsEnabled     = false;
         StatusText.Text            = "Starting…";
+        RefreshPrimaryActionStates();
 
         try
         {
-            await _session.StartRecordingAsync();
+            await _session.StartRecordingAsync(_preRecordingSettings.Clone());
 
             RecordToggle.Content   = "⏹  Stop Recording";
             RecordToggle.IsEnabled = true;
             StatusText.Text        = "Recording…";
             if (GetSelectedCameraId() != null)
                 WebcamStatusText.Text = "📷 Camera recording";
+            RefreshPrimaryActionStates();
 
             // Start status polling timer
             _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -128,6 +161,7 @@ public sealed partial class MainWindow : Window
             RecordToggle.IsChecked     = false;
             RecordToggle.IsEnabled     = true;
             PickTargetButton.IsEnabled = true;
+            RefreshPrimaryActionStates();
         }
     }
 
@@ -147,20 +181,21 @@ public sealed partial class MainWindow : Window
             await _session.StopRecordingAsync();
 
             // Capture the output dir before disposing
-            _lastOutputDir = GetOutputDir();
+            _lastOutputDir = _session.OutputDirectory;
 
             StatusText.Text            = $"Saved — {_lastOutputDir}";
             WebcamStatusText.Text      = WebcamToggle.IsOn ? "Select a camera above" : "";
             PickTargetButton.IsEnabled = true;
             RecordToggle.IsEnabled     = true;
-            OpenFolderButton.IsEnabled = true;
-            ExportButton.IsEnabled     = true;
+            await RefreshSessionLibraryAsync(_lastOutputDir);
+            RefreshPrimaryActionStates();
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"[MainWindow] StopRecording failed: {ex}");
             StatusText.Text            = $"Error during finalization: {ex.Message}";
             PickTargetButton.IsEnabled = true;
+            RefreshPrimaryActionStates();
         }
     }
 
@@ -229,26 +264,574 @@ public sealed partial class MainWindow : Window
         _initializedWebcamDeviceId = webcamDeviceId;
     }
 
+    private void InitializePreRecordingProjectSettings()
+    {
+        _preRecordingSettings = _preRecordingSettingsStore.LoadOrDefault();
+        LoadPreRecordingPresets();
+        SyncProjectSettingsControlsFromState();
+        RefreshProjectSettingsSummary();
+        _projectSettingsReady = true;
+    }
+
+    private void LoadPreRecordingPresets()
+    {
+        var result = _presetStore.List();
+        _preRecordingPresetSummaries = result.Presets;
+
+        if (_selectedPreRecordingPresetId is not null
+            && !_preRecordingPresetSummaries.Any(p => string.Equals(p.PresetId, _selectedPreRecordingPresetId, StringComparison.Ordinal)))
+        {
+            _selectedPreRecordingPresetId = null;
+        }
+
+        bool previousSyncState = _isSyncingProjectSettingsUi;
+        _isSyncingProjectSettingsUi = true;
+        try
+        {
+            PreRecordingPresetCombo.ItemsSource = _preRecordingPresetSummaries;
+            PreRecordingPresetCombo.SelectedItem = _preRecordingPresetSummaries
+                .FirstOrDefault(p => string.Equals(p.PresetId, _selectedPreRecordingPresetId, StringComparison.Ordinal));
+        }
+        finally
+        {
+            _isSyncingProjectSettingsUi = previousSyncState;
+        }
+
+        if (result.Warnings.Count > 0)
+            SetProjectSettingsStatus($"Skipped {result.Warnings.Count} invalid preset file(s).");
+        else if (string.IsNullOrWhiteSpace(ProjectSettingsStatusText.Text))
+            SetProjectSettingsStatus(null);
+    }
+
+    private void SyncProjectSettingsControlsFromState()
+    {
+        _isSyncingProjectSettingsUi = true;
+        try
+        {
+            PreRecordingPlatformPresetCombo.SelectedIndex = (int)_preRecordingSettings.PlatformExportPreset;
+            PreRecordingLayoutCombo.SelectedIndex = (int)_preRecordingSettings.OutputLayoutPreset;
+            PreRecordingPresetCombo.SelectedItem = _preRecordingPresetSummaries
+                .FirstOrDefault(p => string.Equals(p.PresetId, _selectedPreRecordingPresetId, StringComparison.Ordinal));
+        }
+        finally
+        {
+            _isSyncingProjectSettingsUi = false;
+        }
+    }
+
+    private void OnPreRecordingPresetSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_projectSettingsReady || _isSyncingProjectSettingsUi)
+            return;
+
+        if (PreRecordingPresetCombo.SelectedItem is not ExportPresetSummary summary)
+            return;
+
+        try
+        {
+            _preRecordingSettings = _presetStore.Load(summary.PresetId).Settings.Clone();
+            _selectedPreRecordingPresetId = summary.PresetId;
+            SyncProjectSettingsControlsFromState();
+            SavePreRecordingSettings();
+            RefreshProjectSettingsSummary();
+            SetProjectSettingsStatus($"Loaded preset \"{summary.Name}\".");
+        }
+        catch (Exception ex)
+        {
+            SetProjectSettingsStatus($"Preset load failed: {ex.Message}");
+            LoadPreRecordingPresets();
+        }
+    }
+
+    private void OnPreRecordingPlatformPresetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_projectSettingsReady || _isSyncingProjectSettingsUi)
+            return;
+
+        ApplySelectedPreRecordingPlatformPreset();
+        ClearSelectedPreRecordingPreset();
+        SavePreRecordingSettings();
+        RefreshProjectSettingsSummary();
+    }
+
+    private void OnPreRecordingLayoutChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_projectSettingsReady || _isSyncingProjectSettingsUi)
+            return;
+
+        _preRecordingSettings.OutputLayoutPreset = (OutputLayoutPreset)PreRecordingLayoutCombo.SelectedIndex;
+        MaybeResetPreRecordingPlatformPreset();
+        ClearSelectedPreRecordingPreset();
+        SavePreRecordingSettings();
+        RefreshProjectSettingsSummary();
+    }
+
+    private void ApplySelectedPreRecordingPlatformPreset()
+    {
+        var preset = (PlatformExportPreset)PreRecordingPlatformPresetCombo.SelectedIndex;
+        if (preset == PlatformExportPreset.Custom)
+        {
+            _preRecordingSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+            return;
+        }
+
+        var defaults = PlatformExportPresetResolver.Resolve(preset);
+        _preRecordingSettings.PlatformExportPreset = preset;
+        _preRecordingSettings.OutputLayoutPreset = defaults.LayoutPreset;
+        _preRecordingSettings.OutputWidth = defaults.OutputWidth;
+        _preRecordingSettings.OutputHeight = defaults.OutputHeight;
+        _preRecordingSettings.OutputFps = defaults.OutputFps;
+        _preRecordingSettings.OutputBitrateMbps = defaults.OutputBitrateMbps;
+        _preRecordingSettings.OutputFormat = defaults.OutputFormat;
+        SyncProjectSettingsControlsFromState();
+    }
+
+    private void MaybeResetPreRecordingPlatformPreset()
+    {
+        if (PreRecordingPlatformPresetCombo.SelectedIndex == 0)
+        {
+            _preRecordingSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+            return;
+        }
+
+        _isSyncingProjectSettingsUi = true;
+        try
+        {
+            PreRecordingPlatformPresetCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            _isSyncingProjectSettingsUi = false;
+        }
+
+        _preRecordingSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+    }
+
+    private void ClearSelectedPreRecordingPreset()
+    {
+        if (_selectedPreRecordingPresetId is null)
+            return;
+
+        _selectedPreRecordingPresetId = null;
+        _isSyncingProjectSettingsUi = true;
+        try
+        {
+            PreRecordingPresetCombo.SelectedItem = null;
+        }
+        finally
+        {
+            _isSyncingProjectSettingsUi = false;
+        }
+    }
+
+    private void SavePreRecordingSettings()
+    {
+        try
+        {
+            _preRecordingSettingsStore.Save(_preRecordingSettings);
+        }
+        catch (Exception ex)
+        {
+            SetProjectSettingsStatus($"Could not save defaults: {ex.Message}");
+        }
+    }
+
+    private void RefreshProjectSettingsSummary()
+    {
+        string presetLabel = _preRecordingSettings.PlatformExportPreset switch
+        {
+            PlatformExportPreset.YouTube => "YouTube",
+            PlatformExportPreset.X => "Twitter / X",
+            PlatformExportPreset.Shorts => "Shorts",
+            PlatformExportPreset.Reels => "Reels",
+            _ => "Custom",
+        };
+
+        string layoutLabel = _preRecordingSettings.OutputLayoutPreset switch
+        {
+            OutputLayoutPreset.Vertical9x16 => "Vertical 9:16",
+            _ => "Source default",
+        };
+
+        string formatLabel = _preRecordingSettings.OutputFormat == ExportFormat.Gif ? "GIF" : "MP4";
+
+        if (_selectedCaptureItem is not null)
+        {
+            var plan = ExportRenderPlanResolver.Resolve(
+                _preRecordingSettings,
+                sourceFps: 60,
+                sourceWidth: _selectedCaptureItem.Size.Width,
+                sourceHeight: _selectedCaptureItem.Size.Height);
+
+            ProjectSettingsSummaryText.Text =
+                $"{presetLabel} · {layoutLabel} · {plan.OutputWidth} x {plan.OutputHeight} · {formatLabel} · {plan.RenderFps} fps · {_preRecordingSettings.OutputBitrateMbps} Mbps";
+            return;
+        }
+
+        string outputSize = _preRecordingSettings.OutputWidth > 0 && _preRecordingSettings.OutputHeight > 0
+            ? $"{_preRecordingSettings.OutputWidth} x {_preRecordingSettings.OutputHeight}"
+            : "Auto size";
+
+        string fpsLabel = _preRecordingSettings.OutputFormat == ExportFormat.Gif
+            ? $"{Math.Max(1, _preRecordingSettings.Gif?.Fps ?? 12)} fps"
+            : _preRecordingSettings.OutputFps > 0
+                ? $"{_preRecordingSettings.OutputFps} fps"
+                : "Source fps";
+
+        ProjectSettingsSummaryText.Text =
+            $"{presetLabel} · {layoutLabel} · {outputSize} · {formatLabel} · {fpsLabel} · {_preRecordingSettings.OutputBitrateMbps} Mbps";
+    }
+
+    private void SetProjectSettingsStatus(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+        {
+            ProjectSettingsStatusText.Text = string.Empty;
+            ProjectSettingsStatusText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ProjectSettingsStatusText.Text = status;
+        ProjectSettingsStatusText.Visibility = Visibility.Visible;
+    }
+
+    private void InitializeSessionLibrary()
+    {
+        SessionLibraryList.ItemsSource = _sessionLibraryEntries;
+        SessionLibraryRootText.Text = $"Sessions in {SessionStoragePaths.GetDefaultSessionRoot()}";
+        _sessionLibraryUiState = _sessionLibraryUiStateStore.LoadOrDefault();
+        UpdateSessionLibrarySelectionUi(null);
+        RefreshPrimaryActionStates();
+        _ = RefreshSessionLibraryAsync();
+    }
+
+    private async Task RefreshSessionLibraryAsync(string? preferredSelectionDir = null)
+    {
+        int refreshVersion = Interlocked.Increment(ref _sessionLibraryRefreshVersion);
+        _isRefreshingSessionLibrary = true;
+        SetSessionLibraryState("Scanning local sessions...");
+        RefreshPrimaryActionStates();
+
+        try
+        {
+            var entries = await Task.Run(() => _sessionLibraryDiscoveryService.Discover());
+            if (refreshVersion != _sessionLibraryRefreshVersion)
+                return;
+
+            _isSyncingSessionLibrarySelection = true;
+            try
+            {
+                _sessionLibraryEntries.Clear();
+                foreach (SessionLibraryEntry entry in entries)
+                    _sessionLibraryEntries.Add(entry);
+
+                SessionLibraryEntry? selection = ResolveSessionLibrarySelection(entries, preferredSelectionDir);
+                SessionLibraryList.SelectedItem = selection;
+                _selectedSessionEntry = selection;
+                if (selection is not null)
+                {
+                    _lastOutputDir = selection.SessionDir;
+                    SaveSessionLibrarySelection(selection.SessionDir);
+                }
+                else
+                {
+                    SaveSessionLibrarySelection(null);
+                }
+            }
+            finally
+            {
+                _isSyncingSessionLibrarySelection = false;
+            }
+
+            UpdateSessionLibraryStateAfterRefresh(entries);
+            UpdateSessionLibrarySelectionUi(_selectedSessionEntry);
+        }
+        catch (Exception ex)
+        {
+            if (refreshVersion != _sessionLibraryRefreshVersion)
+                return;
+
+            _isSyncingSessionLibrarySelection = true;
+            try
+            {
+                _sessionLibraryEntries.Clear();
+                SessionLibraryList.SelectedItem = null;
+            }
+            finally
+            {
+                _isSyncingSessionLibrarySelection = false;
+            }
+
+            UpdateSessionLibrarySelectionUi(null);
+            SetSessionLibraryState($"Could not scan sessions: {ex.Message}");
+        }
+        finally
+        {
+            if (refreshVersion == _sessionLibraryRefreshVersion)
+            {
+                _isRefreshingSessionLibrary = false;
+                RefreshPrimaryActionStates();
+            }
+        }
+    }
+
+    private SessionLibraryEntry? ResolveSessionLibrarySelection(
+        IReadOnlyList<SessionLibraryEntry> entries,
+        string? preferredSelectionDir)
+    {
+        string?[] candidates =
+        {
+            preferredSelectionDir,
+            _selectedSessionEntry?.SessionDir,
+            _sessionLibraryUiState.LastSelectedSessionDir,
+            _lastOutputDir,
+        };
+
+        foreach (string? candidateDir in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidateDir))
+                continue;
+
+            SessionLibraryEntry? match = entries.FirstOrDefault(entry =>
+                string.Equals(entry.SessionDir, candidateDir, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+                return match;
+        }
+
+        return entries.FirstOrDefault(entry => entry.CanOpen) ?? entries.FirstOrDefault();
+    }
+
+    private void UpdateSessionLibraryStateAfterRefresh(IReadOnlyList<SessionLibraryEntry> entries)
+    {
+        if (entries.Count == 0)
+        {
+            SetSessionLibraryState("No recorded sessions found yet. Your next recording will appear here.");
+            return;
+        }
+
+        int openableCount = entries.Count(entry => entry.CanOpen);
+        int incompleteCount = entries.Count(entry => entry.Status == SessionLibraryEntryStatus.Incomplete);
+        int corruptCount = entries.Count(entry => entry.Status == SessionLibraryEntryStatus.Corrupt);
+
+        SetSessionLibraryState(
+            $"{entries.Count} session(s) · {openableCount} ready · {incompleteCount} incomplete · {corruptCount} corrupt");
+    }
+
+    private void SetSessionLibraryState(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            SessionLibraryStateText.Text = string.Empty;
+            SessionLibraryStateText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        SessionLibraryStateText.Text = text;
+        SessionLibraryStateText.Visibility = Visibility.Visible;
+    }
+
+    private async void OnRefreshSessionLibrary(object sender, RoutedEventArgs e)
+        => await RefreshSessionLibraryAsync(_selectedSessionEntry?.SessionDir);
+
+    private async void OnSessionLibrarySelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isSyncingSessionLibrarySelection)
+            return;
+
+        _selectedSessionEntry = SessionLibraryList.SelectedItem as SessionLibraryEntry;
+        if (_selectedSessionEntry is not null)
+        {
+            _lastOutputDir = _selectedSessionEntry.SessionDir;
+            SaveSessionLibrarySelection(_selectedSessionEntry.SessionDir);
+        }
+        else
+        {
+            SaveSessionLibrarySelection(null);
+        }
+
+        UpdateSessionLibrarySelectionUi(_selectedSessionEntry);
+        RefreshPrimaryActionStates();
+
+        if (_selectedSessionEntry is not null)
+            await EnsureSelectedSessionThumbnailAsync(_selectedSessionEntry);
+    }
+
+    private void SaveSessionLibrarySelection(string? sessionDir)
+    {
+        _sessionLibraryUiState = new SessionLibraryUiState
+        {
+            SchemaVersion = SessionLibraryUiState.CurrentSchemaVersion,
+            LastSelectedSessionDir = string.IsNullOrWhiteSpace(sessionDir) ? null : sessionDir,
+        };
+
+        try
+        {
+            _sessionLibraryUiStateStore.Save(_sessionLibraryUiState);
+        }
+        catch
+        {
+            // Local UI state should not block the main workflow.
+        }
+    }
+
+    private void UpdateSessionLibrarySelectionUi(SessionLibraryEntry? entry)
+    {
+        _selectedSessionEntry = entry;
+
+        if (entry is null)
+        {
+            SessionLibrarySelectionTitleText.Text = "No session selected";
+            SessionLibrarySelectionSubtitleText.Text = "Select a session to reopen it, reveal its folder, or reuse its saved settings.";
+            SessionLibrarySelectionStatusText.Text = "Select a session to inspect or reopen it.";
+            SetSelectedSessionThumbnail(null, "No session preview available");
+            RefreshPrimaryActionStates();
+            return;
+        }
+
+        SessionLibrarySelectionTitleText.Text = entry.SessionId;
+        SessionLibrarySelectionSubtitleText.Text = $"{entry.DisplayTimestamp} · {entry.DisplaySummary}";
+        SessionLibrarySelectionStatusText.Text = $"{entry.DisplayStatus} · {entry.StatusDetail}";
+        SetSelectedSessionThumbnail(entry.ThumbnailPath, entry.CanOpen ? "Generating preview…" : "No session preview available");
+        RefreshPrimaryActionStates();
+    }
+
+    private async Task EnsureSelectedSessionThumbnailAsync(SessionLibraryEntry entry)
+    {
+        if (!entry.CanOpen)
+        {
+            SetSelectedSessionThumbnail(null, "No session preview available");
+            return;
+        }
+
+        string? thumbnailPath = entry.ThumbnailPath;
+        if (thumbnailPath is null)
+            SetSelectedSessionThumbnail(null, "Generating preview…");
+
+        thumbnailPath ??= await _sessionLibraryThumbnailProvider.EnsureThumbnailAsync(entry);
+        if (!string.Equals(_selectedSessionEntry?.SessionDir, entry.SessionDir, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        SetSelectedSessionThumbnail(thumbnailPath, thumbnailPath is null ? "Preview unavailable" : null);
+    }
+
+    private void SetSelectedSessionThumbnail(string? thumbnailPath, string? placeholderText)
+    {
+        if (!string.IsNullOrWhiteSpace(thumbnailPath) && File.Exists(thumbnailPath))
+        {
+            try
+            {
+                SessionLibraryThumbnailImage.Source = new BitmapImage(new Uri(thumbnailPath, UriKind.Absolute));
+                SessionLibraryThumbnailImage.Visibility = Visibility.Visible;
+                SessionLibraryThumbnailPlaceholder.Text = string.Empty;
+                SessionLibraryThumbnailPlaceholder.Visibility = Visibility.Collapsed;
+                return;
+            }
+            catch
+            {
+            }
+        }
+
+        SessionLibraryThumbnailImage.Source = null;
+        SessionLibraryThumbnailImage.Visibility = Visibility.Collapsed;
+        SessionLibraryThumbnailPlaceholder.Text = placeholderText ?? "No session preview available";
+        SessionLibraryThumbnailPlaceholder.Visibility = Visibility.Visible;
+    }
+
+    private void RefreshPrimaryActionStates()
+    {
+        bool isRecording = _session?.IsRecording == true;
+        string? preferredRevealDir = GetPreferredRevealDirectory();
+        string? preferredOpenDir = GetPreferredOpenableSessionDirectory();
+
+        OpenFolderButton.IsEnabled = !isRecording
+            && !string.IsNullOrWhiteSpace(preferredRevealDir)
+            && Directory.Exists(preferredRevealDir);
+        ExportButton.IsEnabled = !isRecording && !string.IsNullOrWhiteSpace(preferredOpenDir);
+        RefreshLibraryButton.IsEnabled = !isRecording && !_isRefreshingSessionLibrary;
+        OpenSelectedSessionButton.IsEnabled = !isRecording && _selectedSessionEntry?.CanOpen == true;
+        RevealSelectedSessionButton.IsEnabled = !isRecording
+            && _selectedSessionEntry is not null
+            && Directory.Exists(_selectedSessionEntry.SessionDir);
+        ReuseSelectedSessionSettingsButton.IsEnabled = !isRecording && _selectedSessionEntry?.HasReusableSettings == true;
+    }
+
+    private string? GetPreferredRevealDirectory()
+    {
+        if (_selectedSessionEntry is not null && Directory.Exists(_selectedSessionEntry.SessionDir))
+            return _selectedSessionEntry.SessionDir;
+
+        if (!string.IsNullOrWhiteSpace(_lastOutputDir) && Directory.Exists(_lastOutputDir))
+            return _lastOutputDir;
+
+        string sessionRoot = SessionStoragePaths.GetDefaultSessionRoot();
+        return Directory.Exists(sessionRoot) ? sessionRoot : null;
+    }
+
+    private string? GetPreferredOpenableSessionDirectory()
+    {
+        if (_selectedSessionEntry?.CanOpen == true)
+            return _selectedSessionEntry.SessionDir;
+
+        return !string.IsNullOrWhiteSpace(_lastOutputDir) && Directory.Exists(_lastOutputDir)
+            ? _lastOutputDir
+            : null;
+    }
+
+    private void OnOpenSelectedSession(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSessionEntry?.CanOpen != true)
+            return;
+
+        var exportWindow = new ExportWindow(_selectedSessionEntry.SessionDir);
+        exportWindow.Activate();
+    }
+
+    private void OnRevealSelectedSession(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSessionEntry is null || !Directory.Exists(_selectedSessionEntry.SessionDir))
+            return;
+
+        RevealDirectory(_selectedSessionEntry.SessionDir);
+    }
+
+    private void OnReuseSelectedSessionSettings(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSessionEntry?.HasReusableSettings != true)
+            return;
+
+        try
+        {
+            var document = SessionProjectSettingsDocument.Load(SessionProjectSettingsDocument.GetPath(_selectedSessionEntry.SessionDir));
+            _preRecordingSettings = document.InitialExportSettings.Clone();
+            _selectedPreRecordingPresetId = null;
+            SyncProjectSettingsControlsFromState();
+            SavePreRecordingSettings();
+            RefreshProjectSettingsSummary();
+            SetProjectSettingsStatus($"Reused settings from {_selectedSessionEntry.SessionId}.");
+        }
+        catch (Exception ex)
+        {
+            SetProjectSettingsStatus($"Could not reuse settings: {ex.Message}");
+        }
+    }
+
     // ── Open output folder ────────────────────────────────────────────────────
 
 
     private void OnOpenFolder(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrEmpty(_lastOutputDir) && Directory.Exists(_lastOutputDir))
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName        = "explorer.exe",
-                Arguments       = $"\"{_lastOutputDir}\"",
-                UseShellExecute = true
-            });
-        }
+        string? directory = GetPreferredRevealDirectory();
+        if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+            RevealDirectory(directory);
     }
 
     private void OnExport(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_lastOutputDir)) return;
-        var exportWindow = new ExportWindow(_lastOutputDir);
+        string? sessionDir = GetPreferredOpenableSessionDirectory();
+        if (string.IsNullOrWhiteSpace(sessionDir))
+            return;
+
+        var exportWindow = new ExportWindow(sessionDir);
         exportWindow.Activate();
     }
 
@@ -300,9 +883,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Returns the most recent session output directory path (best effort).</summary>
     private string GetOutputDir()
     {
-        // The output dir is the session folder inside ~/Videos/ScreenStudio
-        string root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ScreenStudio");
+        string root = SessionStoragePaths.GetDefaultSessionRoot();
 
         if (!Directory.Exists(root)) return root;
 
@@ -310,6 +891,16 @@ public sealed partial class MainWindow : Window
         return Directory.GetDirectories(root)
             .OrderByDescending(d => Directory.GetCreationTime(d))
             .FirstOrDefault() ?? root;
+    }
+
+    private static void RevealDirectory(string directory)
+    {
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            Arguments = $"\"{directory}\"",
+            UseShellExecute = true,
+        });
     }
 
     private async Task ShowErrorAsync(string title, string message)

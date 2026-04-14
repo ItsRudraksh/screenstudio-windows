@@ -5,6 +5,7 @@ using ScreenStudio.Core.Capture;
 using ScreenStudio.Core.Clock;
 using ScreenStudio.Core.Cursor;
 using ScreenStudio.Core.Encoding;
+using ScreenStudio.Core.Models;
 using Windows.Graphics.Capture;
 
 namespace ScreenStudio.Core.Session;
@@ -42,6 +43,7 @@ public sealed class RecordingSession : IDisposable
     public bool IsRecording { get; private set; }
     public int FrameCount   => _screenCapture?.FrameCount ?? 0;
     public TimeSpan Duration => _clock.Elapsed;
+    public string OutputDirectory => _outputDir;
 
     /// <summary>Fires every 2nd frame for live preview. Raised on the WGC frame thread.</summary>
     public event Action<byte[], int, int>? PreviewFrameReady;
@@ -63,12 +65,7 @@ public sealed class RecordingSession : IDisposable
         string? webcamDeviceId = null)
     {
         // Create timestamped session output folder
-        string sessionId = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
-        _outputDir = Path.Combine(
-            string.IsNullOrEmpty(outputBaseDir)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ScreenStudio")
-                : outputBaseDir,
-            sessionId);
+        _outputDir = SessionStoragePaths.CreateTimestampedSessionDirectoryPath(outputBaseDir, DateTime.Now);
         Directory.CreateDirectory(_outputDir);
 
         // Frame queue: 120-frame bound (2 sec buffer at 60fps).
@@ -94,7 +91,7 @@ public sealed class RecordingSession : IDisposable
         // Video encoder (FFmpegEncoder = Phase 1 production implementation)
         _encoder = new FFmpegEncoder();
         _encoder.Initialize(
-            outputPath:  Path.Combine(_outputDir, "screen.mp4"),
+            outputPath:  Path.Combine(_outputDir, SessionStoragePaths.ScreenVideoFileName),
             width:       captureItem.Size.Width,
             height:      captureItem.Size.Height,
             fps:         targetFps,
@@ -108,7 +105,7 @@ public sealed class RecordingSession : IDisposable
             {
                 await _webcam.InitializeAsync(
                     webcamDeviceId,
-                    Path.Combine(_outputDir, "webcam.mp4"),
+                    Path.Combine(_outputDir, SessionStoragePaths.WebcamVideoFileName),
                     targetFps: 30,
                     bitrateBps: 3_000_000);
             }
@@ -135,11 +132,20 @@ public sealed class RecordingSession : IDisposable
     /// Awaitable — webcam pipeline is started before the shared clock to ensure
     /// PTS=0 on the first webcam frame, eliminating startup-offset sync drift.
     /// </summary>
-    public async Task StartRecordingAsync()
+    public async Task StartRecordingAsync(ExportSettings? initialExportSettings = null)
     {
         if (IsRecording) return;
 
         _startTime = DateTime.UtcNow;
+
+        if (initialExportSettings is not null)
+        {
+            var settingsDocument = new SessionProjectSettingsDocument
+            {
+                InitialExportSettings = initialExportSettings.Clone(),
+            };
+            settingsDocument.Save(_outputDir);
+        }
 
         // Pre-warm webcam BEFORE starting the shared clock so that when
         // _nextFrameTicks is set inside StartCapturingAsync(), ElapsedTicks == 0.
@@ -177,8 +183,8 @@ public sealed class RecordingSession : IDisposable
         _clickTracker!.Start();
         _keyboardTracker!.Start();
         // Webcam already started above (before clock) — not started again here
-        _systemAudioCaptured = _systemAudio!.Start(Path.Combine(_outputDir, "system_audio.wav"));
-        _micAudioCaptured    = _micAudio!.Start(Path.Combine(_outputDir, "mic_audio.wav"));
+        _systemAudioCaptured = _systemAudio!.Start(Path.Combine(_outputDir, SessionStoragePaths.SystemAudioFileName));
+        _micAudioCaptured    = _micAudio!.Start(Path.Combine(_outputDir, SessionStoragePaths.MicAudioFileName));
 
         IsRecording = true;
     }
@@ -231,7 +237,7 @@ public sealed class RecordingSession : IDisposable
             _clock);
 
         writer.WriteSessionMetadata(
-            Path.Combine(_outputDir, "session_metadata.json"),
+            Path.Combine(_outputDir, SessionStoragePaths.SessionMetadataFileName),
             new SessionMetadata
             {
                 Width                        = _screenCapture.CaptureSize.Width,

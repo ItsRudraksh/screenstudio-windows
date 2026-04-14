@@ -1,0 +1,187 @@
+using System.Text.Json;
+
+namespace ScreenStudio.Core.Session;
+
+public sealed class SessionLibraryDiscoveryService
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private readonly string _sessionRoot;
+
+    public SessionLibraryDiscoveryService(string sessionRoot)
+    {
+        if (string.IsNullOrWhiteSpace(sessionRoot))
+            throw new ArgumentException("Session root is required.", nameof(sessionRoot));
+
+        _sessionRoot = sessionRoot;
+    }
+
+    public static SessionLibraryDiscoveryService CreateDefault()
+        => new(SessionStoragePaths.GetDefaultSessionRoot());
+
+    public string SessionRoot => _sessionRoot;
+
+    public IReadOnlyList<SessionLibraryEntry> Discover()
+    {
+        if (!Directory.Exists(_sessionRoot))
+            return Array.Empty<SessionLibraryEntry>();
+
+        var entries = new List<SessionLibraryEntry>();
+        foreach (string sessionDir in Directory.GetDirectories(_sessionRoot))
+        {
+            SessionLibraryEntry? entry = TryBuildEntry(sessionDir);
+            if (entry is not null)
+                entries.Add(entry);
+        }
+
+        return entries
+            .OrderByDescending(entry => entry.SortTimestampUtc)
+            .ThenByDescending(entry => entry.SessionId, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static SessionLibraryEntry? TryBuildEntry(string sessionDir)
+    {
+        string[] filePaths;
+        try
+        {
+            filePaths = Directory.GetFiles(sessionDir);
+        }
+        catch
+        {
+            return new SessionLibraryEntry
+            {
+                SessionDir = sessionDir,
+                SessionId = Path.GetFileName(sessionDir),
+                Status = SessionLibraryEntryStatus.Corrupt,
+                StatusDetail = "Folder is not accessible.",
+                SortTimestampUtc = SafeGetDirectoryTimestampUtc(sessionDir),
+            };
+        }
+
+        if (!ContainsKnownSessionArtifacts(filePaths))
+            return null;
+
+        string screenVideoPath = Path.Combine(sessionDir, SessionStoragePaths.ScreenVideoFileName);
+        string metadataPath = Path.Combine(sessionDir, SessionStoragePaths.SessionMetadataFileName);
+        bool hasVideo = File.Exists(screenVideoPath);
+        bool hasMetadata = File.Exists(metadataPath);
+
+        SessionMetadata? metadata = null;
+        bool metadataUnreadable = false;
+        if (hasMetadata)
+        {
+            try
+            {
+                metadata = JsonSerializer.Deserialize<SessionMetadata>(File.ReadAllText(metadataPath), JsonOptions)
+                    ?? throw new InvalidDataException("Failed to deserialize session metadata.");
+            }
+            catch
+            {
+                metadataUnreadable = true;
+            }
+        }
+
+        var status = ResolveStatus(hasVideo, hasMetadata, metadata, metadataUnreadable);
+        return new SessionLibraryEntry
+        {
+            SessionDir = sessionDir,
+            SessionId = Path.GetFileName(sessionDir),
+            Status = status,
+            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable),
+            SortTimestampUtc = metadata?.StartTimeUtc.ToUniversalTime() ?? SafeGetDirectoryTimestampUtc(sessionDir),
+            SessionStartTimeUtc = metadata?.StartTimeUtc,
+            DurationMs = metadata?.DurationMs,
+            Width = metadata?.Width,
+            Height = metadata?.Height,
+            TargetFps = metadata?.TargetFps,
+            HasSystemAudio = metadata?.SystemAudioCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.SystemAudioFileName)),
+            HasMicAudio = metadata?.MicAudioCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.MicAudioFileName)),
+            HasWebcam = metadata?.WebcamCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.WebcamVideoFileName)),
+            HasReusableSettings = TryHasReusableSettings(sessionDir),
+            ThumbnailPath = File.Exists(SessionStoragePaths.GetLibraryThumbnailPath(sessionDir))
+                ? SessionStoragePaths.GetLibraryThumbnailPath(sessionDir)
+                : null,
+        };
+    }
+
+    private static SessionLibraryEntryStatus ResolveStatus(
+        bool hasVideo,
+        bool hasMetadata,
+        SessionMetadata? metadata,
+        bool metadataUnreadable)
+    {
+        if (hasVideo && metadata is not null)
+            return SessionLibraryEntryStatus.Valid;
+
+        if (metadataUnreadable)
+            return SessionLibraryEntryStatus.Corrupt;
+
+        return SessionLibraryEntryStatus.Incomplete;
+    }
+
+    private static string BuildStatusDetail(
+        SessionLibraryEntryStatus status,
+        bool hasVideo,
+        bool hasMetadata,
+        bool metadataUnreadable)
+    {
+        return status switch
+        {
+            SessionLibraryEntryStatus.Valid => "Ready to open.",
+            SessionLibraryEntryStatus.Corrupt when metadataUnreadable => "session_metadata.json could not be read.",
+            SessionLibraryEntryStatus.Incomplete when !hasVideo && !hasMetadata => "Missing screen.mp4 and session metadata.",
+            SessionLibraryEntryStatus.Incomplete when !hasVideo => "Missing screen.mp4.",
+            SessionLibraryEntryStatus.Incomplete when !hasMetadata => "Missing session_metadata.json.",
+            _ => "Session is not openable.",
+        };
+    }
+
+    private static bool TryHasReusableSettings(string sessionDir)
+    {
+        string path = SessionProjectSettingsDocument.GetPath(sessionDir);
+        if (!File.Exists(path))
+            return false;
+
+        try
+        {
+            SessionProjectSettingsDocument.Load(path);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool ContainsKnownSessionArtifacts(IEnumerable<string> filePaths)
+        => filePaths
+            .Select(Path.GetFileName)
+            .Any(name => name is not null && SessionStoragePaths.IsKnownSessionArtifact(name));
+
+    private static DateTime SafeGetDirectoryTimestampUtc(string sessionDir)
+    {
+        try
+        {
+            var creationUtc = Directory.GetCreationTimeUtc(sessionDir);
+            if (creationUtc > DateTime.MinValue.AddYears(1))
+                return creationUtc;
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            return Directory.GetLastWriteTimeUtc(sessionDir);
+        }
+        catch
+        {
+            return DateTime.MinValue;
+        }
+    }
+}

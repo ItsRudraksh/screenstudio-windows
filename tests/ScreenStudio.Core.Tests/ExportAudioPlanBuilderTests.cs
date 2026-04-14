@@ -261,6 +261,7 @@ public class ExportAudioPlanBuilderTests
                 SystemAudioStartOffsetTicks = 0,
                 MicAudioStartOffsetTicks = 5_000,
             },
+            InitialExportSettings = null,
             TimelineEdits = TimelineEditDocument.CreateDefault(5_000),
             ManualZoom = ManualZoomDocument.CreateDefault(5_000),
             WebcamLayout = WebcamLayoutDocument.CreateDefault(5_000, 5_000),

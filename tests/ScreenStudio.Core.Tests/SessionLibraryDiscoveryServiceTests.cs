@@ -1,0 +1,177 @@
+using System.Text.Json;
+using ScreenStudio.Core.Models;
+using ScreenStudio.Core.Session;
+
+namespace ScreenStudio.Core.Tests;
+
+public sealed class SessionLibraryDiscoveryServiceTests
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    [Fact]
+    public void Discover_ReturnsEmpty_WhenRootDoesNotExist()
+    {
+        using var temp = new TemporaryDirectory(createDirectory: false);
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        var entries = service.Discover();
+
+        Assert.Empty(entries);
+    }
+
+    [Fact]
+    public void Discover_ReturnsValidEntry_ForOlderSessionWithoutReusableSettings()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 15_000, width: 1920, height: 1080, webcamCaptured: true);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Valid, entry.Status);
+        Assert.True(entry.CanOpen);
+        Assert.False(entry.HasReusableSettings);
+        Assert.True(entry.HasWebcam);
+        Assert.Equal("1920 x 1080 · 0:15 · Webcam", entry.DisplaySummary);
+    }
+
+    [Fact]
+    public void Discover_ReturnsIncomplete_WhenScreenVideoIsMissing()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 3_000, width: 1280, height: 720);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.False(entry.CanOpen);
+        Assert.Equal("Missing screen.mp4.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_ReturnsIncomplete_WhenMetadataIsMissing()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.False(entry.CanOpen);
+        Assert.Equal("Missing session_metadata.json.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_ReturnsCorrupt_WhenMetadataCannotBeRead()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        File.WriteAllText(Path.Combine(sessionDir, SessionStoragePaths.SessionMetadataFileName), "{ broken json");
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Corrupt, entry.Status);
+        Assert.False(entry.CanOpen);
+        Assert.Equal("session_metadata.json could not be read.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_SortsNewestFirst_UsingMetadataStartTime()
+    {
+        using var temp = new TemporaryDirectory();
+        string olderSessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_10-00-00");
+        WriteScreenVideo(olderSessionDir);
+        WriteMetadata(olderSessionDir, new DateTime(2026, 4, 14, 10, 0, 0, DateTimeKind.Utc), durationMs: 1_000, width: 1280, height: 720);
+
+        string newerSessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_11-00-00");
+        WriteScreenVideo(newerSessionDir);
+        WriteMetadata(newerSessionDir, new DateTime(2026, 4, 14, 11, 0, 0, DateTimeKind.Utc), durationMs: 1_000, width: 1280, height: 720);
+        new SessionProjectSettingsDocument
+        {
+            InitialExportSettings = new ExportSettings
+            {
+                PlatformExportPreset = PlatformExportPreset.YouTube,
+                OutputLayoutPreset = OutputLayoutPreset.SourceDefault,
+                OutputWidth = 1920,
+                OutputHeight = 1080,
+                OutputFps = 60,
+                OutputBitrateMbps = 20,
+                OutputFormat = ExportFormat.Mp4,
+            },
+        }.Save(newerSessionDir);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        var entries = service.Discover();
+        Assert.Equal(2, entries.Count);
+        Assert.Equal("2026-04-14_11-00-00", entries[0].SessionId);
+        Assert.True(entries[0].HasReusableSettings);
+        Assert.Equal("2026-04-14_10-00-00", entries[1].SessionId);
+    }
+
+    private static string CreateSessionDirectory(string rootDir, string sessionId)
+    {
+        string sessionDir = Path.Combine(rootDir, sessionId);
+        Directory.CreateDirectory(sessionDir);
+        return sessionDir;
+    }
+
+    private static void WriteScreenVideo(string sessionDir)
+        => File.WriteAllBytes(Path.Combine(sessionDir, SessionStoragePaths.ScreenVideoFileName), Array.Empty<byte>());
+
+    private static void WriteMetadata(
+        string sessionDir,
+        DateTime startTimeUtc,
+        double durationMs,
+        int width,
+        int height,
+        bool webcamCaptured = false)
+    {
+        File.WriteAllText(
+            Path.Combine(sessionDir, SessionStoragePaths.SessionMetadataFileName),
+            JsonSerializer.Serialize(new SessionMetadata
+            {
+                Width = width,
+                Height = height,
+                TargetFps = 60,
+                DurationMs = durationMs,
+                TotalFrames = Math.Max(1, (int)(durationMs / 1000.0 * 60)),
+                StartTimeUtc = startTimeUtc,
+                WebcamCaptured = webcamCaptured,
+            }, JsonOptions));
+    }
+
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        public TemporaryDirectory(bool createDirectory = true)
+        {
+            Path = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "ScreenStudio.Core.Tests",
+                Guid.NewGuid().ToString("N"));
+
+            if (createDirectory)
+                Directory.CreateDirectory(Path);
+        }
+
+        public string Path { get; }
+
+        public void Dispose()
+        {
+            if (Directory.Exists(Path))
+                Directory.Delete(Path, recursive: true);
+        }
+    }
+}

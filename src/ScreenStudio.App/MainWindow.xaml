@@ -2,6 +2,7 @@
     x:Class="ScreenStudio.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:session="using:ScreenStudio.Core.Session"
     Title="ScreenStudio">
 
     <Grid Padding="24" RowDefinitions="Auto,*,Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
@@ -64,30 +65,207 @@
                            FontSize="12" />
             </StackPanel>
 
+            <Border Margin="0,8,0,0"
+                    Padding="12"
+                    CornerRadius="8"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Project Settings"
+                               FontWeight="SemiBold" />
+
+                    <Grid ColumnDefinitions="2*,*,*"
+                          ColumnSpacing="12">
+                        <StackPanel Grid.Column="0" Spacing="4">
+                            <TextBlock Text="Reusable Preset" />
+                            <ComboBox x:Name="PreRecordingPresetCombo"
+                                      PlaceholderText="Current settings"
+                                      DisplayMemberPath="Name"
+                                      SelectionChanged="OnPreRecordingPresetSelectionChanged" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Spacing="4">
+                            <TextBlock Text="Platform Preset" />
+                            <ComboBox x:Name="PreRecordingPlatformPresetCombo"
+                                      SelectedIndex="0"
+                                      SelectionChanged="OnPreRecordingPlatformPresetChanged">
+                                <ComboBoxItem Content="Custom" />
+                                <ComboBoxItem Content="YouTube" />
+                                <ComboBoxItem Content="Twitter / X" />
+                                <ComboBoxItem Content="Shorts" />
+                                <ComboBoxItem Content="Reels" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Spacing="4">
+                            <TextBlock Text="Layout" />
+                            <ComboBox x:Name="PreRecordingLayoutCombo"
+                                      SelectedIndex="0"
+                                      SelectionChanged="OnPreRecordingLayoutChanged">
+                                <ComboBoxItem Content="Source default" />
+                                <ComboBoxItem Content="Vertical 9:16" />
+                            </ComboBox>
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock x:Name="ProjectSettingsSummaryText"
+                               Text="Custom · Source default · Auto size · MP4 · Source fps · 20 Mbps"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               FontSize="12" />
+
+                    <TextBlock x:Name="ProjectSettingsStatusText"
+                               Text=""
+                               Visibility="Collapsed"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               FontSize="12" />
+                </StackPanel>
+            </Border>
+
         </StackPanel>
 
 
-        <!-- ── Live preview ──────────────────────────────────────────── -->
-        <Border Grid.Row="1"
-                Margin="0,16,0,16"
-                CornerRadius="8"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1">
-            <Grid>
-                <!-- Placeholder when no source selected -->
-                <TextBlock x:Name="PreviewPlaceholder"
-                           Text="Select a capture target to begin"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           FontSize="16" />
+        <!-- ── Live preview + session library ───────────────────────── -->
+        <Grid Grid.Row="1"
+              Margin="0,16,0,16"
+              ColumnDefinitions="*,360"
+              ColumnSpacing="16">
 
-                <Image x:Name="PreviewImage"
-                       Stretch="Uniform"
-                       Visibility="Collapsed" />
-            </Grid>
-        </Border>
+            <Border Grid.Column="0"
+                    CornerRadius="8"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <Grid>
+                    <!-- Placeholder when no source selected -->
+                    <TextBlock x:Name="PreviewPlaceholder"
+                               Text="Select a capture target to begin"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               FontSize="16" />
+
+                    <Image x:Name="PreviewImage"
+                           Stretch="Uniform"
+                           Visibility="Collapsed" />
+                </Grid>
+            </Border>
+
+            <Border Grid.Column="1"
+                    Padding="12"
+                    CornerRadius="8"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="Session Library"
+                                       FontWeight="SemiBold" />
+                            <TextBlock x:Name="SessionLibraryRootText"
+                                       Text="Local sessions"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12"
+                                       TextWrapping="WrapWholeWords" />
+                        </StackPanel>
+
+                        <Button Grid.Column="1"
+                                x:Name="RefreshLibraryButton"
+                                Content="Refresh"
+                                Click="OnRefreshSessionLibrary" />
+                    </Grid>
+
+                    <TextBlock x:Name="SessionLibraryStateText"
+                               Grid.Row="1"
+                               Margin="0,8,0,0"
+                               Text=""
+                               Visibility="Collapsed"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               FontSize="12"
+                               TextWrapping="WrapWholeWords" />
+
+                    <TextBlock x:Name="SessionLibrarySelectionStatusText"
+                               Grid.Row="2"
+                               Margin="0,8,0,0"
+                               Text="Select a session to inspect or reopen it."
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               FontSize="12"
+                               TextWrapping="WrapWholeWords" />
+
+                    <ListView x:Name="SessionLibraryList"
+                              Grid.Row="3"
+                              Margin="0,10,0,10"
+                              SelectionChanged="OnSessionLibrarySelectionChanged">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="session:SessionLibraryEntry">
+                                <StackPanel Spacing="3" Padding="0,6">
+                                    <TextBlock Text="{x:Bind SessionId}"
+                                               FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind DisplayTimestamp}"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               FontSize="12" />
+                                    <TextBlock Text="{x:Bind DisplaySummary}"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               FontSize="12"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind StatusDetail}"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               FontSize="12"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+
+                    <StackPanel Grid.Row="4" Spacing="8">
+                        <Border Height="148"
+                                CornerRadius="6"
+                                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <Grid>
+                                <Image x:Name="SessionLibraryThumbnailImage"
+                                       Stretch="UniformToFill"
+                                       Visibility="Collapsed" />
+                                <TextBlock x:Name="SessionLibraryThumbnailPlaceholder"
+                                           Text="No session preview available"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           FontSize="12" />
+                            </Grid>
+                        </Border>
+
+                        <TextBlock x:Name="SessionLibrarySelectionTitleText"
+                                   Text="No session selected"
+                                   FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" />
+
+                        <TextBlock x:Name="SessionLibrarySelectionSubtitleText"
+                                   Text=""
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FontSize="12"
+                                   TextWrapping="WrapWholeWords" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="OpenSelectedSessionButton"
+                                    Content="Open"
+                                    IsEnabled="False"
+                                    Click="OnOpenSelectedSession" />
+                            <Button x:Name="RevealSelectedSessionButton"
+                                    Content="Reveal"
+                                    IsEnabled="False"
+                                    Click="OnRevealSelectedSession" />
+                            <Button x:Name="ReuseSelectedSessionSettingsButton"
+                                    Content="Reuse Settings"
+                                    IsEnabled="False"
+                                    Click="OnReuseSelectedSessionSettings" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
 
         <!-- ── Status bar ────────────────────────────────────────────── -->
         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="24" VerticalAlignment="Center">
