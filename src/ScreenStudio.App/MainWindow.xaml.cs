@@ -6,6 +6,9 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using ScreenStudio.App.Hotkeys;
+using ScreenStudio.App.Interop;
+using ScreenStudio.Core.AppState;
 using ScreenStudio.Core.Capture;
 using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
@@ -27,6 +30,22 @@ namespace ScreenStudio.App;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
+    private enum RecordingCommandState
+    {
+        IdleUnarmed,
+        IdleArmed,
+        Starting,
+        Recording,
+        Stopping,
+        Faulted,
+    }
+
+    private enum RecordingTrigger
+    {
+        UiButton,
+        GlobalHotkey,
+    }
+
     private RecordingSession? _session;
     private DispatcherTimer? _statusTimer;
     private string _lastOutputDir = string.Empty;
@@ -41,18 +60,29 @@ public sealed partial class MainWindow : Window
     private bool _projectSettingsReady;
     private bool _isRefreshingSessionLibrary;
     private bool _isSyncingSessionLibrarySelection;
+    private bool _isSyncingHotkeySettingsUi;
+    private bool _isUpdatingRecordToggle;
+    private bool _isStartingRecording;
+    private bool _isStoppingRecording;
+    private bool _hasRecordingFault;
     private SessionLibraryEntry? _selectedSessionEntry;
+    private string? _recordingStatusOverride;
+    private string? _quickAccessStatusOverride;
+    private GlobalHotkeySettings _globalHotkeySettings = GlobalHotkeySettings.CreateDefault();
     private SessionLibraryUiState _sessionLibraryUiState = new();
     private readonly ObservableCollection<SessionLibraryEntry> _sessionLibraryEntries = new();
     private int _sessionLibraryRefreshVersion;
+    private nint _windowHandle;
 
     // UI thread dispatcher (used from non-UI threads to update controls)
     private readonly DispatcherQueue _dispatcher;
     private readonly ExportPresetStore _presetStore;
     private readonly PreRecordingProjectSettingsStore _preRecordingSettingsStore;
+    private readonly GlobalHotkeySettingsStore _globalHotkeySettingsStore;
     private readonly SessionLibraryDiscoveryService _sessionLibraryDiscoveryService;
     private readonly SessionLibraryThumbnailProvider _sessionLibraryThumbnailProvider;
     private readonly SessionLibraryUiStateStore _sessionLibraryUiStateStore;
+    private GlobalHotkeyService? _globalHotkeyService;
 
     public MainWindow()
     {
@@ -61,16 +91,22 @@ public sealed partial class MainWindow : Window
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         _presetStore = ExportPresetStore.CreateDefault();
         _preRecordingSettingsStore = PreRecordingProjectSettingsStore.CreateDefault();
+        _globalHotkeySettingsStore = GlobalHotkeySettingsStore.CreateDefault();
         _sessionLibraryDiscoveryService = SessionLibraryDiscoveryService.CreateDefault();
         _sessionLibraryThumbnailProvider = new SessionLibraryThumbnailProvider();
         _sessionLibraryUiStateStore = SessionLibraryUiStateStore.CreateDefault();
+        _windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
 
         // Expand window to a comfortable default size
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1100, 720));
-        Title = "ScreenStudio — Capture";
+        Closed += OnWindowClosed;
 
         InitializePreRecordingProjectSettings();
+        InitializeGlobalHotkeySettings();
         InitializeSessionLibrary();
+        InitializeGlobalHotkeys();
+        RefreshPrimaryActionStates();
+        RefreshWindowStatePresentation();
 
         // Populate camera list asynchronously on startup
         _ = LoadCamerasAsync();
@@ -95,11 +131,11 @@ public sealed partial class MainWindow : Window
             _selectedCaptureItem = item;
             await InitializeRecordingSessionAsync(item);
 
-            // Enable record button
-            RecordToggle.IsEnabled = true;
-            StatusText.Text = $"Ready — {item.DisplayName} ({item.Size.Width}×{item.Size.Height})";
+            _hasRecordingFault = false;
+            _recordingStatusOverride = null;
             RefreshProjectSettingsSummary();
             RefreshPrimaryActionStates();
+            RefreshWindowStatePresentation();
 
             // Show preview image, hide placeholder
             PreviewPlaceholder.Visibility = Visibility.Collapsed;
@@ -123,82 +159,19 @@ public sealed partial class MainWindow : Window
 
     private async void OnRecordStart(object sender, RoutedEventArgs e)
     {
-        if (_selectedCaptureItem is not null
-            && !string.Equals(GetSelectedCameraId(), _initializedWebcamDeviceId, StringComparison.Ordinal))
-        {
-            await InitializeRecordingSessionAsync(_selectedCaptureItem);
-        }
+        if (_isUpdatingRecordToggle)
+            return;
 
-        if (_session is null) return;
-
-        // Disable controls during async startup (webcam pipeline warm-up takes ~50–200ms)
-        RecordToggle.IsEnabled     = false;
-        PickTargetButton.IsEnabled = false;
-        OpenFolderButton.IsEnabled = false;
-        ExportButton.IsEnabled     = false;
-        StatusText.Text            = "Starting…";
-        RefreshPrimaryActionStates();
-
-        try
-        {
-            await _session.StartRecordingAsync(_preRecordingSettings.Clone());
-
-            RecordToggle.Content   = "⏹  Stop Recording";
-            RecordToggle.IsEnabled = true;
-            StatusText.Text        = "Recording…";
-            if (GetSelectedCameraId() != null)
-                WebcamStatusText.Text = "📷 Camera recording";
-            RefreshPrimaryActionStates();
-
-            // Start status polling timer
-            _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-            _statusTimer.Tick += OnStatusTick;
-            _statusTimer.Start();
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"[MainWindow] StartRecording failed: {ex}");
-            StatusText.Text            = $"Error: {ex.Message}";
-            RecordToggle.IsChecked     = false;
-            RecordToggle.IsEnabled     = true;
-            PickTargetButton.IsEnabled = true;
-            RefreshPrimaryActionStates();
-        }
+        await TryStartRecordingAsync(RecordingTrigger.UiButton);
     }
 
 
     private async void OnRecordStop(object sender, RoutedEventArgs e)
     {
-        if (_session is null) return;
+        if (_isUpdatingRecordToggle)
+            return;
 
-        _statusTimer?.Stop();
-        RecordToggle.Content       = "⏺  Start Recording";
-        RecordToggle.IsEnabled     = false;
-        PickTargetButton.IsEnabled = false;
-        StatusText.Text            = "Finalizing…";
-
-        try
-        {
-            await _session.StopRecordingAsync();
-
-            // Capture the output dir before disposing
-            _lastOutputDir = _session.OutputDirectory;
-            RememberLastOpenableSessionDirectory(_lastOutputDir);
-
-            StatusText.Text            = $"Saved — {_lastOutputDir}";
-            WebcamStatusText.Text      = WebcamToggle.IsOn ? "Select a camera above" : "";
-            PickTargetButton.IsEnabled = true;
-            RecordToggle.IsEnabled     = true;
-            await RefreshSessionLibraryAsync(_lastOutputDir);
-            RefreshPrimaryActionStates();
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"[MainWindow] StopRecording failed: {ex}");
-            StatusText.Text            = $"Error during finalization: {ex.Message}";
-            PickTargetButton.IsEnabled = true;
-            RefreshPrimaryActionStates();
-        }
+        await TryStopRecordingAsync(RecordingTrigger.UiButton);
     }
 
     // ── Camera management ─────────────────────────────────────────────────────
@@ -264,6 +237,206 @@ public sealed partial class MainWindow : Window
             webcamDeviceId: webcamDeviceId);
 
         _initializedWebcamDeviceId = webcamDeviceId;
+    }
+
+    private void InitializeGlobalHotkeySettings()
+    {
+        _globalHotkeySettings = _globalHotkeySettingsStore.LoadOrDefault();
+        SyncQuickAccessControlsFromState();
+    }
+
+    private void InitializeGlobalHotkeys()
+    {
+        try
+        {
+            _globalHotkeyService = new GlobalHotkeyService();
+            _globalHotkeyService.HotkeyPressed += OnGlobalHotkeyPressed;
+            _globalHotkeyService.RegistrationStatesChanged += OnHotkeyRegistrationStatesChanged;
+            _globalHotkeyService.Initialize(_windowHandle);
+            ApplyGlobalHotkeySettings();
+        }
+        catch (Exception ex)
+        {
+            _quickAccessStatusOverride = $"Global hotkeys unavailable: {ex.Message}";
+            RefreshWindowStatePresentation();
+        }
+    }
+
+    private void SyncQuickAccessControlsFromState()
+    {
+        _isSyncingHotkeySettingsUi = true;
+        try
+        {
+            RecordingHotkeysToggle.IsOn = _globalHotkeySettings.EnableRecordingHotkeys;
+            ShowWindowHotkeyToggle.IsOn = _globalHotkeySettings.EnableShowWindowHotkey;
+        }
+        finally
+        {
+            _isSyncingHotkeySettingsUi = false;
+        }
+    }
+
+    private void SaveGlobalHotkeySettings()
+    {
+        try
+        {
+            _globalHotkeySettingsStore.Save(_globalHotkeySettings);
+        }
+        catch (Exception ex)
+        {
+            _quickAccessStatusOverride = $"Could not save hotkey settings: {ex.Message}";
+        }
+    }
+
+    private void ApplyGlobalHotkeySettings()
+    {
+        if (_globalHotkeyService is null)
+        {
+            RefreshWindowStatePresentation();
+            return;
+        }
+
+        try
+        {
+            _globalHotkeyService.ApplySettings(_globalHotkeySettings);
+            _quickAccessStatusOverride = null;
+        }
+        catch (Exception ex)
+        {
+            _quickAccessStatusOverride = $"Global hotkeys unavailable: {ex.Message}";
+        }
+
+        RefreshWindowStatePresentation();
+    }
+
+    private void OnGlobalHotkeyPressed(GlobalHotkeyAction action)
+    {
+        _dispatcher.TryEnqueue(() => _ = HandleGlobalHotkeyAsync(action));
+    }
+
+    private void OnHotkeyRegistrationStatesChanged()
+    {
+        _dispatcher.TryEnqueue(RefreshWindowStatePresentation);
+    }
+
+    private async Task HandleGlobalHotkeyAsync(GlobalHotkeyAction action)
+    {
+        switch (action)
+        {
+            case GlobalHotkeyAction.StartRecording:
+                await TryStartRecordingAsync(RecordingTrigger.GlobalHotkey);
+                break;
+
+            case GlobalHotkeyAction.StopRecording:
+                await TryStopRecordingAsync(RecordingTrigger.GlobalHotkey);
+                break;
+
+            case GlobalHotkeyAction.ShowWindow:
+                RestoreAndActivateWindow();
+                break;
+        }
+    }
+
+    private async Task TryStartRecordingAsync(RecordingTrigger trigger)
+    {
+        RecordingCommandState state = GetRecordingCommandState();
+        if (state is RecordingCommandState.Starting or RecordingCommandState.Recording or RecordingCommandState.Stopping)
+            return;
+
+        if (_selectedCaptureItem is null)
+        {
+            HandleUnarmedStartAttempt(trigger);
+            return;
+        }
+
+        _isStartingRecording = true;
+        _hasRecordingFault = false;
+        _recordingStatusOverride = null;
+        RefreshPrimaryActionStates();
+        RefreshWindowStatePresentation();
+
+        try
+        {
+            if (_session is null
+                || !string.Equals(GetSelectedCameraId(), _initializedWebcamDeviceId, StringComparison.Ordinal))
+            {
+                await InitializeRecordingSessionAsync(_selectedCaptureItem);
+            }
+
+            if (_session is null)
+            {
+                HandleUnarmedStartAttempt(trigger);
+                return;
+            }
+
+            await _session.StartRecordingAsync(_preRecordingSettings.Clone());
+            EnsureStatusTimerRunning();
+
+            if (GetSelectedCameraId() is not null)
+                WebcamStatusText.Text = "📷 Camera recording";
+
+            RefreshProjectSettingsSummary();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[MainWindow] StartRecording failed: {ex}");
+            _hasRecordingFault = true;
+            _recordingStatusOverride = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            _isStartingRecording = false;
+            RefreshPrimaryActionStates();
+            RefreshWindowStatePresentation();
+        }
+    }
+
+    private async Task TryStopRecordingAsync(RecordingTrigger trigger)
+    {
+        RecordingCommandState state = GetRecordingCommandState();
+        if (state is not RecordingCommandState.Recording || _session is null)
+            return;
+
+        _isStoppingRecording = true;
+        _hasRecordingFault = false;
+        _recordingStatusOverride = null;
+        StopStatusTimer();
+        RefreshPrimaryActionStates();
+        RefreshWindowStatePresentation();
+
+        try
+        {
+            await _session.StopRecordingAsync();
+
+            _lastOutputDir = _session.OutputDirectory;
+            RememberLastOpenableSessionDirectory(_lastOutputDir);
+
+            WebcamStatusText.Text = WebcamToggle.IsOn ? "Select a camera above" : string.Empty;
+            await RefreshSessionLibraryAsync(_lastOutputDir);
+            _recordingStatusOverride = $"Saved — {_lastOutputDir}";
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[MainWindow] StopRecording failed: {ex}");
+            _hasRecordingFault = true;
+            _recordingStatusOverride = $"Error during finalization: {ex.Message}";
+        }
+        finally
+        {
+            _isStoppingRecording = false;
+            RefreshPrimaryActionStates();
+            RefreshWindowStatePresentation();
+        }
+    }
+
+    private void HandleUnarmedStartAttempt(RecordingTrigger trigger)
+    {
+        _recordingStatusOverride = "Select a capture target before starting recording.";
+        if (trigger == RecordingTrigger.GlobalHotkey)
+            RestoreAndActivateWindow();
+
+        RefreshPrimaryActionStates();
+        RefreshWindowStatePresentation();
     }
 
     private void InitializePreRecordingProjectSettings()
@@ -495,6 +668,38 @@ public sealed partial class MainWindow : Window
 
         ProjectSettingsStatusText.Text = status;
         ProjectSettingsStatusText.Visibility = Visibility.Visible;
+    }
+
+    private void OnRecordingHotkeysToggled(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingHotkeySettingsUi)
+            return;
+
+        _globalHotkeySettings = new GlobalHotkeySettings
+        {
+            SchemaVersion = GlobalHotkeySettings.CurrentSchemaVersion,
+            EnableRecordingHotkeys = RecordingHotkeysToggle.IsOn,
+            EnableShowWindowHotkey = _globalHotkeySettings.EnableShowWindowHotkey,
+        };
+
+        SaveGlobalHotkeySettings();
+        ApplyGlobalHotkeySettings();
+    }
+
+    private void OnShowWindowHotkeyToggled(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingHotkeySettingsUi)
+            return;
+
+        _globalHotkeySettings = new GlobalHotkeySettings
+        {
+            SchemaVersion = GlobalHotkeySettings.CurrentSchemaVersion,
+            EnableRecordingHotkeys = _globalHotkeySettings.EnableRecordingHotkeys,
+            EnableShowWindowHotkey = ShowWindowHotkeyToggle.IsOn,
+        };
+
+        SaveGlobalHotkeySettings();
+        ApplyGlobalHotkeySettings();
     }
 
     private void InitializeSessionLibrary()
@@ -743,20 +948,41 @@ public sealed partial class MainWindow : Window
 
     private void RefreshPrimaryActionStates()
     {
-        bool isRecording = _session?.IsRecording == true;
+        RecordingCommandState state = GetRecordingCommandState();
+        bool isRecordingWorkflowActive = state is RecordingCommandState.Starting
+            or RecordingCommandState.Recording
+            or RecordingCommandState.Stopping;
         string? preferredRevealDir = GetPreferredRevealDirectory();
         string? preferredOpenDir = GetPreferredOpenableSessionDirectory();
 
-        OpenFolderButton.IsEnabled = !isRecording
+        bool canRetryFromFaultedState = state == RecordingCommandState.Faulted
+            && _selectedCaptureItem is not null
+            && _session is not null;
+        bool canUseRecordToggle = state == RecordingCommandState.IdleArmed
+            || state == RecordingCommandState.Recording
+            || canRetryFromFaultedState;
+
+        RecordToggle.Content = state is RecordingCommandState.Recording
+            or RecordingCommandState.Starting
+            or RecordingCommandState.Stopping
+            ? "⏹  Stop Recording"
+            : "⏺  Start Recording";
+        SetRecordToggleChecked(state is RecordingCommandState.Recording
+            or RecordingCommandState.Starting
+            or RecordingCommandState.Stopping);
+        RecordToggle.IsEnabled = canUseRecordToggle;
+        PickTargetButton.IsEnabled = !isRecordingWorkflowActive;
+
+        OpenFolderButton.IsEnabled = !isRecordingWorkflowActive
             && !string.IsNullOrWhiteSpace(preferredRevealDir)
             && Directory.Exists(preferredRevealDir);
-        ExportButton.IsEnabled = !isRecording && !string.IsNullOrWhiteSpace(preferredOpenDir);
-        RefreshLibraryButton.IsEnabled = !isRecording && !_isRefreshingSessionLibrary;
-        OpenSelectedSessionButton.IsEnabled = !isRecording && _selectedSessionEntry?.CanOpen == true;
-        RevealSelectedSessionButton.IsEnabled = !isRecording
+        ExportButton.IsEnabled = !isRecordingWorkflowActive && !string.IsNullOrWhiteSpace(preferredOpenDir);
+        RefreshLibraryButton.IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary;
+        OpenSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.CanOpen == true;
+        RevealSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive
             && _selectedSessionEntry is not null
             && Directory.Exists(_selectedSessionEntry.SessionDir);
-        ReuseSelectedSessionSettingsButton.IsEnabled = !isRecording && _selectedSessionEntry?.HasReusableSettings == true;
+        ReuseSelectedSessionSettingsButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.HasReusableSettings == true;
     }
 
     private string? GetPreferredRevealDirectory()
@@ -889,6 +1115,194 @@ public sealed partial class MainWindow : Window
         DurationText.Text   = $"{(int)dur.TotalHours:D2}:{dur.Minutes:D2}:{dur.Seconds:D2}";
     }
 
+    private RecordingCommandState GetRecordingCommandState()
+    {
+        if (_isStartingRecording)
+            return RecordingCommandState.Starting;
+
+        if (_isStoppingRecording)
+            return RecordingCommandState.Stopping;
+
+        if (_session?.IsRecording == true)
+            return RecordingCommandState.Recording;
+
+        if (_hasRecordingFault)
+            return RecordingCommandState.Faulted;
+
+        return _selectedCaptureItem is not null && _session is not null
+            ? RecordingCommandState.IdleArmed
+            : RecordingCommandState.IdleUnarmed;
+    }
+
+    private void RefreshWindowStatePresentation()
+    {
+        RecordingCommandState state = GetRecordingCommandState();
+
+        Title = state switch
+        {
+            RecordingCommandState.IdleArmed => "ScreenStudio — Ready",
+            RecordingCommandState.Starting => "ScreenStudio — Starting",
+            RecordingCommandState.Recording => "ScreenStudio — Recording",
+            RecordingCommandState.Stopping => "ScreenStudio — Finalizing",
+            _ => "ScreenStudio — Capture",
+        };
+
+        StatusText.Text = BuildStatusText(state);
+        QuickAccessStatusText.Text = BuildQuickAccessStatusText();
+    }
+
+    private string BuildStatusText(RecordingCommandState state)
+    {
+        if (!string.IsNullOrWhiteSpace(_recordingStatusOverride)
+            && state is not RecordingCommandState.Starting
+            and not RecordingCommandState.Recording
+            and not RecordingCommandState.Stopping)
+        {
+            return _recordingStatusOverride;
+        }
+
+        return state switch
+        {
+            RecordingCommandState.IdleUnarmed => "Ready — select a capture target before starting recording.",
+            RecordingCommandState.IdleArmed => $"Ready — {BuildCaptureTargetSummary()} · Start: {GlobalHotkeyService.GetDisplayChord(GlobalHotkeyAction.StartRecording)}",
+            RecordingCommandState.Starting => "Starting…",
+            RecordingCommandState.Recording => $"Recording… Stop: {GlobalHotkeyService.GetDisplayChord(GlobalHotkeyAction.StopRecording)}",
+            RecordingCommandState.Stopping => "Finalizing…",
+            RecordingCommandState.Faulted => _recordingStatusOverride ?? $"Ready — {BuildCaptureTargetSummary()}",
+            _ => "Ready",
+        };
+    }
+
+    private string BuildQuickAccessStatusText()
+    {
+        if (!string.IsNullOrWhiteSpace(_quickAccessStatusOverride))
+            return _quickAccessStatusOverride;
+
+        if (_globalHotkeyService is null)
+            return "Global hotkeys unavailable.";
+
+        List<string> active = [];
+        List<string> unavailable = [];
+
+        AppendHotkeyStatus(
+            GlobalHotkeyAction.StartRecording,
+            _globalHotkeySettings.EnableRecordingHotkeys,
+            "Start",
+            active,
+            unavailable);
+        AppendHotkeyStatus(
+            GlobalHotkeyAction.StopRecording,
+            _globalHotkeySettings.EnableRecordingHotkeys,
+            "Stop",
+            active,
+            unavailable);
+        AppendHotkeyStatus(
+            GlobalHotkeyAction.ShowWindow,
+            _globalHotkeySettings.EnableShowWindowHotkey,
+            "Show ScreenStudio",
+            active,
+            unavailable);
+
+        if (unavailable.Count > 0)
+            return string.Join(" · ", unavailable);
+
+        if (active.Count == 0)
+            return "Global hotkeys disabled.";
+
+        return $"Hotkeys active: {string.Join(", ", active)}";
+    }
+
+    private void AppendHotkeyStatus(
+        GlobalHotkeyAction action,
+        bool isEnabledBySetting,
+        string label,
+        List<string> active,
+        List<string> unavailable)
+    {
+        if (!isEnabledBySetting)
+            return;
+
+        GlobalHotkeyRegistrationState state = _globalHotkeyService?.GetRegistrationState(action)
+            ?? GlobalHotkeyRegistrationState.RuntimeError;
+
+        switch (state)
+        {
+            case GlobalHotkeyRegistrationState.Active:
+                active.Add($"{label} {GlobalHotkeyService.GetDisplayChord(action)}");
+                break;
+
+            case GlobalHotkeyRegistrationState.RegistrationConflict:
+                unavailable.Add($"{label} hotkey unavailable (conflict)");
+                break;
+
+            case GlobalHotkeyRegistrationState.RuntimeError:
+                unavailable.Add($"{label} hotkey unavailable");
+                break;
+        }
+    }
+
+    private string BuildCaptureTargetSummary()
+    {
+        if (_selectedCaptureItem is null)
+            return "Capture";
+
+        return $"{_selectedCaptureItem.DisplayName} ({_selectedCaptureItem.Size.Width}×{_selectedCaptureItem.Size.Height})";
+    }
+
+    private void EnsureStatusTimerRunning()
+    {
+        if (_statusTimer is not null)
+        {
+            if (!_statusTimer.IsEnabled)
+                _statusTimer.Start();
+
+            return;
+        }
+
+        _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _statusTimer.Tick += OnStatusTick;
+        _statusTimer.Start();
+    }
+
+    private void StopStatusTimer()
+    {
+        if (_statusTimer is null)
+            return;
+
+        _statusTimer.Stop();
+        _statusTimer.Tick -= OnStatusTick;
+        _statusTimer = null;
+    }
+
+    private void SetRecordToggleChecked(bool isChecked)
+    {
+        bool current = RecordToggle.IsChecked == true;
+        if (current == isChecked)
+            return;
+
+        _isUpdatingRecordToggle = true;
+        try
+        {
+            RecordToggle.IsChecked = isChecked;
+        }
+        finally
+        {
+            _isUpdatingRecordToggle = false;
+        }
+    }
+
+    private void RestoreAndActivateWindow()
+    {
+        if (_windowHandle == nint.Zero)
+            return;
+
+        if (HotkeyNativeMethods.IsIconic(_windowHandle))
+            HotkeyNativeMethods.ShowWindow(_windowHandle, HotkeyNativeMethods.SW_RESTORE);
+
+        Activate();
+        HotkeyNativeMethods.SetForegroundWindow(_windowHandle);
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────────
 
     /// <summary>Returns the most recent session output directory path (best effort).</summary>
@@ -924,5 +1338,22 @@ public sealed partial class MainWindow : Window
             XamlRoot          = Content.XamlRoot,
         };
         await dialog.ShowAsync();
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        StopStatusTimer();
+
+        if (_globalHotkeyService is not null)
+        {
+            _globalHotkeyService.HotkeyPressed -= OnGlobalHotkeyPressed;
+            _globalHotkeyService.RegistrationStatesChanged -= OnHotkeyRegistrationStatesChanged;
+            _globalHotkeyService.Dispose();
+            _globalHotkeyService = null;
+        }
+
+        _session?.Dispose();
+        _session = null;
+        Closed -= OnWindowClosed;
     }
 }

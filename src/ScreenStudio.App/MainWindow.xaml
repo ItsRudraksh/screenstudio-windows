@@ -119,6 +119,36 @@
                                Visibility="Collapsed"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                FontSize="12" />
+
+                    <Border Padding="12"
+                            CornerRadius="6"
+                            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Quick Access"
+                                       FontWeight="SemiBold" />
+
+                            <ToggleSwitch x:Name="RecordingHotkeysToggle"
+                                          Header="Enable recording hotkeys"
+                                          Toggled="OnRecordingHotkeysToggled" />
+
+                            <ToggleSwitch x:Name="ShowWindowHotkeyToggle"
+                                          Header="Enable Show ScreenStudio hotkey"
+                                          Toggled="OnShowWindowHotkeyToggled" />
+
+                            <TextBlock Text="Start: Ctrl+Shift+F9 · Stop: Ctrl+Shift+F10 · Show: Ctrl+Shift+F8"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12"
+                                       TextWrapping="WrapWholeWords" />
+
+                            <TextBlock x:Name="QuickAccessStatusText"
+                                       Text="Global hotkeys unavailable."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12"
+                                       TextWrapping="WrapWholeWords" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Border>
 
