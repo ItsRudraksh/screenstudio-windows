@@ -13,6 +13,63 @@ The current codebase includes real recording, real session persistence, non-dest
 
 The documentation in this repository is intended to describe the implemented state only.
 
+## Tech Stack
+
+### Application Stack
+
+| Layer | Technology |
+| --- | --- |
+| Desktop UI | WinUI 3 |
+| App model | Unpackaged Windows desktop app |
+| App runtime | .NET 10 |
+| Core library runtime | .NET 9 |
+| Screen capture | Windows Graphics Capture |
+| Webcam capture | WinRT `MediaCapture` / `MediaFrameReader` |
+| Audio capture | WASAPI via NAudio |
+| Offline compositing | SkiaSharp |
+| D3D interop | Vortice Direct3D11 and DXGI |
+| Encode / decode / mux | Bundled `ffmpeg.exe` plus ffmpeg process orchestration |
+
+### Windows APIs And Platform Features Used
+
+The current implementation relies on these Windows-native APIs and platform behaviors:
+
+- Windows Graphics Capture for screen/window/display capture
+- `GraphicsCapturePicker` for target selection
+- Direct3D 11 / DXGI interop for captured frame handling
+- WinRT `MediaCapture` and `MediaFrameReader` for webcam capture
+- WASAPI loopback and microphone capture
+- low-level mouse and keyboard hooks for cursor, click, keyboard-HUD, and typing telemetry
+- Per-Monitor V2 DPI awareness for cursor-to-frame alignment
+- Win32 hotkey registration and shell/tray integration paths in the app shell
+
+### Runtime NuGet Packages And Versions
+
+#### App project
+
+| Package | Version | Purpose |
+| --- | --- | --- |
+| `Microsoft.WindowsAppSDK` | `1.7.250401001` | WinUI 3 desktop runtime and tooling |
+| `Microsoft.Windows.SDK.BuildTools` | `10.0.26100.1742` | Windows SDK build support |
+
+#### Core project
+
+| Package | Version | Purpose |
+| --- | --- | --- |
+| `Vortice.Direct3D11` | `3.8.3` | D3D11 device, texture, and frame interop |
+| `Vortice.DXGI` | `3.8.3` | DXGI adapter and swap/interoperability support |
+| `NAudio` | `2.3.0` | WASAPI system-audio and microphone capture |
+| `FFMpegCore` | `5.1.0` | ffmpeg process orchestration helpers |
+| `SkiaSharp` | `3.119.2` | Offline compositing, overlays, and preview/export rendering |
+
+### Bundled External Assets
+
+| Dependency | Location | Purpose |
+| --- | --- | --- |
+| `ffmpeg.exe` | `src/ScreenStudio.App/Assets/ffmpeg/ffmpeg.exe` | Screen/video encode, decode, mux, GIF transcode, and audio graph execution |
+| `click-default.wav` | `src/ScreenStudio.App/Assets/audio/click-default.wav` | Export-only click sound layer default asset |
+| `icon.ico` | `src/ScreenStudio.App/Assets/icon/icon.ico` | App and tray icon asset |
+
 ## What Is Implemented Now
 
 ### Recording and session workflow
@@ -123,6 +180,46 @@ plans/                       condensed current context and roadmap docs
 outputs/                     milestone and architecture documentation
 bugs/                        comparative gap analysis and roadmap guidance
 ```
+
+## Supported Platform
+
+### Current Targeting
+
+- app target framework: `net10.0-windows10.0.19041.0`
+- core target framework: `net9.0-windows10.0.19041.0`
+- app runtime identifier: `win-x64`
+- app platform target: `x64`
+- app packaging mode: unpackaged desktop app
+- app target platform minimum version: `10.0.17763.0`
+- app supported OS platform version: `10.0.17763.0`
+
+### Practical OS Interpretation
+
+The repository is clearly aimed at modern Windows 10 / Windows 11 x64 desktops using WinUI 3, Windows Graphics Capture, D3D11 interop, and WinRT media capture. While the app project declares a lower platform minimum, the practical implementation and current validation baseline are centered on `windows10.0.19041.0` and newer-style Windows 10/11 environments.
+
+## Minimum Hardware And Runtime Requirements
+
+This repository does not currently ship a benchmarked support matrix or a formally certified "minimum spec" document. The safest implementation-backed statement is a practical requirement set derived from the current code and project targets.
+
+| Requirement Area | Practical Requirement |
+| --- | --- |
+| CPU architecture | 64-bit CPU, because the app targets `win-x64` and `x64` |
+| GPU / graphics | A Direct3D 11-capable Windows system that supports Windows Graphics Capture |
+| Display capture | At least one capturable window or display target supported by Windows Graphics Capture |
+| RAM | No benchmarked minimum is documented in-repo; enough memory for WinUI, D3D capture, Skia compositing, ffmpeg-based encode/decode, and optional webcam/audio paths |
+| Storage | Enough free local disk space for session folders containing MP4/WAV/JSON artifacts plus exported outputs |
+| Audio devices | Optional overall, but required for system-audio and microphone features |
+| Webcam | Optional overall, but required for webcam recording and webcam-layout presentation features |
+
+### Conservative Practical Setup
+
+For actual use or development, the current repository state is best matched to:
+
+- Windows 10 or Windows 11 x64
+- a D3D11-capable GPU with working graphics drivers
+- at least one normal desktop/display capture target
+- sufficient local disk space for multi-track recorded sessions
+- optional but standard Windows audio and webcam devices if those features are used
 
 ## Main Runtime Areas
 
