@@ -1164,13 +1164,46 @@ public sealed partial class MainWindow : Window
         return state switch
         {
             RecordingCommandState.IdleUnarmed => "Ready — select a capture target before starting recording.",
-            RecordingCommandState.IdleArmed => $"Ready — {BuildCaptureTargetSummary()} · Start: {GlobalHotkeyService.GetDisplayChord(GlobalHotkeyAction.StartRecording)}",
+            RecordingCommandState.IdleArmed => BuildIdleArmedStatusText(),
             RecordingCommandState.Starting => "Starting…",
-            RecordingCommandState.Recording => $"Recording… Stop: {GlobalHotkeyService.GetDisplayChord(GlobalHotkeyAction.StopRecording)}",
+            RecordingCommandState.Recording => BuildRecordingStatusText(),
             RecordingCommandState.Stopping => "Finalizing…",
             RecordingCommandState.Faulted => _recordingStatusOverride ?? $"Ready — {BuildCaptureTargetSummary()}",
             _ => "Ready",
         };
+    }
+
+    private string BuildIdleArmedStatusText()
+    {
+        string status = $"Ready — {BuildCaptureTargetSummary()}";
+        if (ShouldAdvertiseHotkey(GlobalHotkeyAction.StartRecording))
+            status += $" · Start: {GlobalHotkeyService.GetDisplayChord(GlobalHotkeyAction.StartRecording)}";
+
+        return status;
+    }
+
+    private string BuildRecordingStatusText()
+    {
+        string status = "Recording…";
+        if (ShouldAdvertiseHotkey(GlobalHotkeyAction.StopRecording))
+            status += $" Stop: {GlobalHotkeyService.GetDisplayChord(GlobalHotkeyAction.StopRecording)}";
+
+        return status;
+    }
+
+    private bool ShouldAdvertiseHotkey(GlobalHotkeyAction action)
+    {
+        bool isEnabledBySetting = action switch
+        {
+            GlobalHotkeyAction.StartRecording => _globalHotkeySettings.EnableRecordingHotkeys,
+            GlobalHotkeyAction.StopRecording => _globalHotkeySettings.EnableRecordingHotkeys,
+            GlobalHotkeyAction.ShowWindow => _globalHotkeySettings.EnableShowWindowHotkey,
+            _ => false,
+        };
+        bool isRegisteredActive = (_globalHotkeyService?.GetRegistrationState(action)
+            ?? GlobalHotkeyRegistrationState.RuntimeError) == GlobalHotkeyRegistrationState.Active;
+
+        return GlobalHotkeyAdvertisementPolicy.CanAdvertise(isEnabledBySetting, isRegisteredActive);
     }
 
     private string BuildQuickAccessStatusText()
