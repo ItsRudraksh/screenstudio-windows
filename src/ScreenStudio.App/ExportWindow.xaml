@@ -213,6 +213,10 @@
                                     Click="OnPreviewHereClick" />
                         </Grid>
 
+                        <Button Content="Copy Current Frame"
+                                HorizontalAlignment="Left"
+                                Click="OnCopyCurrentFrameClick" />
+
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
                             <NumberBox x:Name="SelectionStartBox"
                                        Header="Selection Start (s)"
@@ -1273,6 +1277,47 @@
                             <ComboBoxItem Content="Source Default" />
                             <ComboBoxItem Content="Vertical 9:16" />
                         </ComboBox>
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Output Size" />
+                        <ComboBox x:Name="OutputSizeCombo"
+                                  SelectedIndex="0"
+                                  SelectionChanged="OnOutputSizeSelectionChanged"
+                                  HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Platform / layout default" />
+                            <ComboBoxItem Content="1920 x 1080 (16:9)" />
+                            <ComboBoxItem Content="1080 x 1080 (1:1)" />
+                            <ComboBoxItem Content="1080 x 1350 (4:5)" />
+                            <ComboBoxItem Content="1080 x 1920 (9:16)" />
+                            <ComboBoxItem Content="Custom dimensions" />
+                        </ComboBox>
+
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                            <NumberBox x:Name="OutputWidthBox"
+                                       Header="Width"
+                                       Minimum="240"
+                                       Maximum="7680"
+                                       Value="1920"
+                                       SmallChange="1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnOutputSizeDimensionChanged" />
+                            <NumberBox x:Name="OutputHeightBox"
+                                       Grid.Column="1"
+                                       Header="Height"
+                                       Minimum="240"
+                                       Maximum="7680"
+                                       Value="1080"
+                                       SmallChange="1"
+                                       SpinButtonPlacementMode="Compact"
+                                       ValueChanged="OnOutputSizeDimensionChanged" />
+                        </Grid>
+
+                        <TextBlock x:Name="OutputSizeHintText"
+                                   Text="Uses the selected platform preset or layout defaults."
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   FontSize="12"
+                                   TextWrapping="WrapWholeWords" />
                     </StackPanel>
 
                     <StackPanel Spacing="6">

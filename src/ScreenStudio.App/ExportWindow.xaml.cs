@@ -11,9 +11,11 @@ using ScreenStudio.Core.Models;
 using ScreenStudio.Core.Presets;
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 
 namespace ScreenStudio.App;
 
@@ -79,6 +81,16 @@ public sealed partial class ExportWindow : Window
         ResizeTopRight,
         ResizeBottomLeft,
         ResizeBottomRight,
+    }
+
+    private enum OutputSizeSelection
+    {
+        PlatformDefault,
+        Landscape1080p,
+        Square1080,
+        Portrait4x5,
+        Vertical1080x1920,
+        Custom,
     }
 
     private readonly string _sessionDir;
@@ -163,12 +175,14 @@ public sealed partial class ExportWindow : Window
     private OutputRectF? _cropOverlayPreviewRect;
     private double? _pendingStillPreviewEditedMs;
     private long _stillPreviewRequestVersion;
+    private PreviewFrameResult? _latestPreviewFrame;
 
     private readonly record struct ManualZoomTimelineInteraction(string RegionId, ManualZoomTimelineDragMode Mode);
     private readonly record struct WebcamLayoutTimelineInteraction(string EventId, WebcamLayoutTimelineDragMode Mode);
     private readonly record struct CursorVisibilityTimelineInteraction(string RangeId, CursorVisibilityTimelineDragMode Mode);
     private readonly record struct SegmentVolumeTimelineInteraction(string RangeId, SegmentVolumeTimelineDragMode Mode);
     private readonly record struct ManualZoomPreviewLayout(double OffsetX, double OffsetY, double Width, double Height);
+    private readonly record struct OutputDimensions(int Width, int Height);
 
     private sealed class TypingBurstSuggestionListItem
     {
@@ -273,6 +287,49 @@ public sealed partial class ExportWindow : Window
         PausePreviewPlayback();
         InvalidatePreviewPlaybackSession();
         RequestStillPreview(PlayheadSlider.Value * 1000.0);
+    }
+
+    private void OnOutputSizeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || _isSyncingSettingsUi)
+            return;
+
+        if (TryGetSelectedOutputDimensions(out OutputDimensions dimensions))
+        {
+            _isSyncingSettingsUi = true;
+            try
+            {
+                OutputWidthBox.Value = dimensions.Width;
+                OutputHeightBox.Value = dimensions.Height;
+            }
+            finally
+            {
+                _isSyncingSettingsUi = false;
+            }
+        }
+
+        OnSettingChanged(sender, e);
+    }
+
+    private void OnOutputSizeDimensionChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (!_ready || _isSyncingSettingsUi)
+            return;
+
+        if ((OutputSizeSelection)OutputSizeCombo.SelectedIndex != OutputSizeSelection.Custom)
+        {
+            _isSyncingSettingsUi = true;
+            try
+            {
+                OutputSizeCombo.SelectedIndex = (int)OutputSizeSelection.Custom;
+            }
+            finally
+            {
+                _isSyncingSettingsUi = false;
+            }
+        }
+
+        OnSettingChanged(sender, args);
     }
 
     private void OnReusablePresetSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1185,6 +1242,26 @@ public sealed partial class ExportWindow : Window
         RequestStillPreview(PlayheadSlider.Value * 1000.0);
     }
 
+    private async void OnCopyCurrentFrameClick(object sender, RoutedEventArgs e)
+    {
+        PreviewFrameResult? previewFrame = _latestPreviewFrame;
+        if (previewFrame is null)
+        {
+            ExportStatusText.Text = "Preview not ready yet. Generate a frame first.";
+            return;
+        }
+
+        try
+        {
+            await CopyPreviewFrameToClipboardAsync(previewFrame);
+            ExportStatusText.Text = "Copied current frame to clipboard.";
+        }
+        catch (Exception ex)
+        {
+            ExportStatusText.Text = $"Copy failed: {ex.Message}";
+        }
+    }
+
     private async void OnTrimStartClick(object sender, RoutedEventArgs e)
         => await ApplyTimelineEditAsync(doc => doc.TrimStart(PlayheadSlider.Value * 1000.0));
 
@@ -1740,6 +1817,16 @@ public sealed partial class ExportWindow : Window
         else
         {
             _currentSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+            if (TryGetSelectedOutputDimensions(out OutputDimensions dimensions))
+            {
+                _currentSettings.OutputWidth = dimensions.Width;
+                _currentSettings.OutputHeight = dimensions.Height;
+            }
+            else
+            {
+                _currentSettings.OutputWidth = 0;
+                _currentSettings.OutputHeight = 0;
+            }
         }
 
         if (trackPresetDirty && _selectedReusablePresetId is not null)
@@ -1804,6 +1891,7 @@ public sealed partial class ExportWindow : Window
             WebcamSizeSlider.Value = Math.Clamp(_currentSettings.WebcamSizePercent * 100.0, WebcamSizeSlider.Minimum, WebcamSizeSlider.Maximum);
             PlatformPresetCombo.SelectedIndex = (int)_currentSettings.PlatformExportPreset;
             LayoutCombo.SelectedIndex = (int)_currentSettings.OutputLayoutPreset;
+            SyncOutputSizeControlsFromCurrentSettings();
             FormatCombo.SelectedIndex = _currentSettings.OutputFormat == ExportFormat.Gif ? 1 : 0;
             GifFpsSlider.Value = Math.Clamp(_currentSettings.Gif?.Fps ?? 12, GifFpsSlider.Minimum, GifFpsSlider.Maximum);
             GifWidthSlider.Value = Math.Clamp(_currentSettings.Gif?.MaxWidth ?? 640, GifWidthSlider.Minimum, GifWidthSlider.Maximum);
@@ -2449,6 +2537,8 @@ public sealed partial class ExportWindow : Window
 
     private async Task ApplyPreviewFrameAsync(PreviewFrameResult result)
     {
+        _latestPreviewFrame = new PreviewFrameResult(result.Pixels.ToArray(), result.Width, result.Height);
+
         using var bitmap = new SoftwareBitmap(
             BitmapPixelFormat.Bgra8,
             result.Width,
@@ -2464,6 +2554,30 @@ public sealed partial class ExportWindow : Window
         PreviewPlaceholder.Visibility = Visibility.Collapsed;
         UpdateManualZoomOverlay();
         UpdateCropOverlay();
+    }
+
+    private static async Task CopyPreviewFrameToClipboardAsync(PreviewFrameResult result)
+    {
+        using var bitmap = new SoftwareBitmap(
+            BitmapPixelFormat.Bgra8,
+            result.Width,
+            result.Height,
+            BitmapAlphaMode.Premultiplied);
+        bitmap.CopyFromBuffer(result.Pixels.AsBuffer());
+
+        var stream = new InMemoryRandomAccessStream();
+        BitmapEncoder encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+        encoder.SetSoftwareBitmap(bitmap);
+        await encoder.FlushAsync();
+        stream.Seek(0);
+
+        var dataPackage = new DataPackage
+        {
+            RequestedOperation = DataPackageOperation.Copy
+        };
+        dataPackage.SetBitmap(RandomAccessStreamReference.CreateFromStream(stream));
+        Clipboard.SetContent(dataPackage);
+        Clipboard.Flush();
     }
 
     private void SetPlayheadSeconds(double seconds)
@@ -4156,12 +4270,95 @@ public sealed partial class ExportWindow : Window
         && Math.Abs(left.Width - right.Width) < 0.0001
         && Math.Abs(left.Height - right.Height) < 0.0001;
 
+    private void SyncOutputSizeControlsFromCurrentSettings()
+    {
+        OutputSizeSelection selection = DetermineOutputSizeSelection(_currentSettings);
+        OutputSizeCombo.SelectedIndex = (int)selection;
+
+        OutputDimensions dimensions = selection switch
+        {
+            OutputSizeSelection.PlatformDefault => new(
+                Math.Max(240, _currentSettings.OutputWidth > 0 ? _currentSettings.OutputWidth : 1920),
+                Math.Max(240, _currentSettings.OutputHeight > 0 ? _currentSettings.OutputHeight : 1080)),
+            _ => GetOutputDimensionsForSelection(selection) ?? new(
+                Math.Max(240, _currentSettings.OutputWidth),
+                Math.Max(240, _currentSettings.OutputHeight)),
+        };
+
+        OutputWidthBox.Value = dimensions.Width;
+        OutputHeightBox.Value = dimensions.Height;
+    }
+
+    private static OutputSizeSelection DetermineOutputSizeSelection(ExportSettings settings)
+    {
+        if (settings.PlatformExportPreset != PlatformExportPreset.Custom
+            || settings.OutputWidth <= 0
+            || settings.OutputHeight <= 0)
+        {
+            return OutputSizeSelection.PlatformDefault;
+        }
+
+        foreach (OutputSizeSelection selection in Enum.GetValues<OutputSizeSelection>())
+        {
+            OutputDimensions? dimensions = GetOutputDimensionsForSelection(selection);
+            if (dimensions is not null
+                && dimensions.Value.Width == settings.OutputWidth
+                && dimensions.Value.Height == settings.OutputHeight)
+            {
+                return selection;
+            }
+        }
+
+        return OutputSizeSelection.Custom;
+    }
+
+    private bool TryGetSelectedOutputDimensions(out OutputDimensions dimensions)
+    {
+        OutputSizeSelection selection = (OutputSizeSelection)OutputSizeCombo.SelectedIndex;
+        OutputDimensions? presetDimensions = GetOutputDimensionsForSelection(selection);
+        if (presetDimensions is not null)
+        {
+            dimensions = presetDimensions.Value;
+            return true;
+        }
+
+        if (selection == OutputSizeSelection.Custom)
+        {
+            dimensions = new(
+                NormalizeOutputDimensionValue(OutputWidthBox.Value, 1920),
+                NormalizeOutputDimensionValue(OutputHeightBox.Value, 1080));
+            return true;
+        }
+
+        dimensions = default;
+        return false;
+    }
+
+    private static OutputDimensions? GetOutputDimensionsForSelection(OutputSizeSelection selection)
+        => selection switch
+        {
+            OutputSizeSelection.Landscape1080p => new OutputDimensions(1920, 1080),
+            OutputSizeSelection.Square1080 => new OutputDimensions(1080, 1080),
+            OutputSizeSelection.Portrait4x5 => new OutputDimensions(1080, 1350),
+            OutputSizeSelection.Vertical1080x1920 => new OutputDimensions(1080, 1920),
+            _ => null,
+        };
+
+    private static int NormalizeOutputDimensionValue(double value, int fallback)
+    {
+        if (!double.IsFinite(value) || value < 240)
+            return fallback;
+
+        return Math.Max(240, (int)Math.Round(value));
+    }
+
     private void ApplySelectedPlatformPreset()
     {
         var preset = (PlatformExportPreset)PlatformPresetCombo.SelectedIndex;
         if (preset == PlatformExportPreset.Custom)
         {
             _currentSettings.PlatformExportPreset = PlatformExportPreset.Custom;
+            SyncOutputSizeControlsFromCurrentSettings();
             return;
         }
 
@@ -4183,7 +4380,10 @@ public sealed partial class ExportWindow : Window
 
         if (ReferenceEquals(sender, LayoutCombo)
             || ReferenceEquals(sender, FormatCombo)
-            || ReferenceEquals(sender, BitrateSlider))
+            || ReferenceEquals(sender, BitrateSlider)
+            || ReferenceEquals(sender, OutputSizeCombo)
+            || ReferenceEquals(sender, OutputWidthBox)
+            || ReferenceEquals(sender, OutputHeightBox))
         {
             _isSyncingPresetUi = true;
             try
@@ -4241,6 +4441,19 @@ public sealed partial class ExportWindow : Window
         MicrophoneAudioGainValueText.Text = $"{MicrophoneAudioGainSlider.Value:F0}%";
         BackgroundMusicGainValueText.Text = $"{BackgroundMusicGainSlider.Value:F0}%";
         ClickSoundGainValueText.Text = $"{ClickSoundGainSlider.Value:F0}%";
+
+        bool customPlatformPreset = PlatformPresetCombo.SelectedIndex == (int)PlatformExportPreset.Custom;
+        OutputSizeSelection outputSizeSelection = (OutputSizeSelection)OutputSizeCombo.SelectedIndex;
+        bool explicitOutputSize = customPlatformPreset && outputSizeSelection != OutputSizeSelection.PlatformDefault;
+        bool manualOutputSize = customPlatformPreset && outputSizeSelection == OutputSizeSelection.Custom;
+        OutputSizeCombo.IsEnabled = customPlatformPreset;
+        OutputWidthBox.IsEnabled = manualOutputSize;
+        OutputHeightBox.IsEnabled = manualOutputSize;
+        OutputSizeHintText.Text = !customPlatformPreset
+            ? "Uses the selected platform preset."
+            : explicitOutputSize
+                ? $"Uses an explicit {NormalizeOutputDimensionValue(OutputWidthBox.Value, 1920)} x {NormalizeOutputDimensionValue(OutputHeightBox.Value, 1080)} canvas."
+                : "Uses the selected layout defaults.";
 
         GifSettingsSection.Visibility = isGif ? Visibility.Visible : Visibility.Collapsed;
         BitrateSection.Visibility = isGif ? Visibility.Collapsed : Visibility.Visible;
@@ -4704,6 +4917,10 @@ public sealed partial class ExportWindow : Window
         || ReferenceEquals(sender, ZoomLevelSlider)
         || ReferenceEquals(sender, ZoomAnimationStyleCombo)
         || ReferenceEquals(sender, ZoomAnimationSpeedCombo)
+        || ReferenceEquals(sender, LayoutCombo)
+        || ReferenceEquals(sender, OutputSizeCombo)
+        || ReferenceEquals(sender, OutputWidthBox)
+        || ReferenceEquals(sender, OutputHeightBox)
         || ReferenceEquals(sender, CropToggle)
         || ReferenceEquals(sender, CropEditOverlayToggle)
         || ReferenceEquals(sender, FocusRegionToggle)

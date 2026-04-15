@@ -2,70 +2,113 @@
 
 ## Document Purpose
 
-This document describes how the current codebase works under the hood. It is written from the implemented repository state, not from aspirational design notes.
+This document describes the implemented architecture of the repository after the post-V1 work completed through Phase 11E.
 
-The focus is:
+It focuses on:
 
-- major subsystems
-- runtime flow
-- data flow
-- timing model
+- subsystem boundaries
+- runtime and data flow
+- session persistence contracts
 - preview/export reconstruction
-- layout and compositing behavior
-- where major responsibilities live in source
+- post-V1 editing and shell features
 
-The intended readers are:
+It is written from code-backed repository state, not from roadmap intent.
 
-- future implementation sessions
-- maintainers onboarding into the codebase
-- anyone trying to understand how recording, editing, and export fit together
+## Current Baseline
 
-## High-Level System Model
+The system now consists of:
 
-The repository is built around a non-destructive session pipeline:
+- a WinUI 3 desktop shell in `ScreenStudio.App`
+- a capture, session, editing, export, and compositing core in `ScreenStudio.Core`
+- a non-destructive session model where recorded media stays stable and authored behavior is layered on through persisted JSON documents and export settings
 
-1. Record source media and interaction metadata.
-2. Persist everything into a session folder.
-3. Reload that session for preview and export.
-4. Reconstruct the final presentation frame-by-frame offline.
+The implemented baseline includes the V1 foundation plus post-V1 work through:
 
-The important architectural point is that the project does not try to bake the final polished presentation during capture. It captures enough information to rebuild that presentation later with more control.
+- Phase 7A-7D
+- Phase 8A-8E
+- Phase 9A-9E
+- Phase 10A-10E
+- Phase 11A-11E
 
-## Top-Level Subsystems
+## Architectural Principles
+
+### 1. Session artifacts are the source of truth
+
+The system records media and telemetry into a session folder, then reloads that folder later for preview and export. The app does not rely on in-memory-only recording state for final rendering.
+
+### 2. Capture and presentation are deliberately separate
+
+The recording path captures:
+
+- screen video
+- optional webcam video
+- audio tracks
+- input telemetry
+
+The export path decides:
+
+- layout
+- cursor behavior
+- click behavior
+- zoom behavior
+- webcam mode
+- audio shaping
+- output size and framing
+
+### 3. Preview and export share the same mental model
+
+Preview and export both:
+
+- load the same session contracts
+- map edited time to source time
+- resolve the same authored metadata
+- render through the same compositing model
+
+This is the main reason post-V1 features were added without creating a separate preview-only implementation.
+
+### 4. New editing features are added as small documents
+
+Rather than mutating recorded media, the repository adds narrow persisted documents for new authored behavior. Post-V1 examples include:
+
+- manual zoom
+- webcam layout ranges
+- cursor-hidden ranges
+- segment volume ranges
+
+That keeps features composable and reduces migration risk for older sessions.
+
+## Top-Level System Model
 
 ```mermaid
 flowchart TD
-    UI["WinUI Desktop App\nScreenStudio.App"] --> SESSION["RecordingSession"]
-    SESSION --> CAPTURE["Capture Subsystem"]
-    SESSION --> INPUT["Input Telemetry Subsystem"]
-    SESSION --> AUDIO["Audio Subsystem"]
-    SESSION --> WRITER["SessionOutputWriter"]
+    UI["WinUI Shell<br/>ScreenStudio.App"] --> MW["MainWindow"]
+    UI --> EW["ExportWindow"]
 
-    CAPTURE --> SCREEN["ScreenCaptureEngine"]
-    CAPTURE --> WEBCAM["WebcamCapture"]
+    MW --> RS["RecordingSession"]
+    MW --> LIB["SessionLibraryDiscoveryService"]
+    MW --> HOTKEY["GlobalHotkeyService"]
+    MW --> TRAY["SystemTrayController"]
 
-    INPUT --> CURSOR["CursorTracker"]
-    INPUT --> CLICK["ClickTracker"]
-    INPUT --> KEYBOARD["KeyboardTracker"]
+    RS --> SC["ScreenCaptureEngine"]
+    RS --> WC["WebcamCapture"]
+    RS --> AUDIO["SystemAudioCapture / MicrophoneCapture"]
+    RS --> INPUT["CursorTracker / ClickTracker / KeyboardTracker"]
+    RS --> WRITER["Session artifact writers"]
 
-    AUDIO --> SYSTEMAUDIO["SystemAudioCapture"]
-    AUDIO --> MICAUDIO["MicrophoneCapture"]
+    WRITER --> SESSION["Session Folder"]
 
-    WRITER --> SESSIONFOLDER["Session Folder"]
-
-    SESSIONFOLDER --> LOADER["SessionLoader"]
-    LOADER --> EDITING["Timeline Editing Layer"]
-    LOADER --> PREVIEW["PreviewFrameRenderer"]
+    SESSION --> LOADER["SessionLoader"]
+    LOADER --> PREVIEW["PreviewFrameRenderer / PreviewPlaybackSession"]
     LOADER --> EXPORT["ExportPipeline"]
 
-    EDITING --> MAPPER["TimelineMapper / CompiledTimeline"]
+    PREVIEW --> EDITS["Timeline + authored documents"]
+    EXPORT --> EDITS
 
-    PREVIEW --> LAYOUT["Render Planning and Layout"]
-    EXPORT --> LAYOUT
-
-    LAYOUT --> PRESENT["Presentation Resolvers"]
-    PRESENT --> COMPOSITOR["FrameCompositor"]
-    COMPOSITOR --> OUTPUT["MP4 or GIF Output"]
+    EDITS --> RESOLVE["Layout / presentation / audio resolvers"]
+    RESOLVE --> COMP["FrameCompositor"]
+    EXPORT --> AUDIOPLAN["AudioExportPlanBuilder / AudioEditGraphBuilder"]
+    COMP --> OUT["MP4 / GIF output"]
+    AUDIOPLAN --> OUT
 ```
 
 ## Solution Structure
@@ -75,6 +118,9 @@ src/
   ScreenStudio.App/
     MainWindow.xaml(.cs)
     ExportWindow.xaml(.cs)
+    Hotkeys/
+    Interop/
+    Shell/
 
   ScreenStudio.Core/
     Audio/
@@ -85,7 +131,6 @@ src/
     Editing/
     Encoding/
     Export/
-    Interop/
     Models/
     PostProcessing/
     Presets/
@@ -95,941 +140,576 @@ tests/
   ScreenStudio.Core.Tests/
 ```
 
-## Main Source-of-Truth Files
+## App Shell Architecture
 
-The most important files for understanding the current architecture are:
+## `MainWindow`
 
-- `src/ScreenStudio.Core/Session/RecordingSession.cs`
-- `src/ScreenStudio.Core/Capture/ScreenCaptureEngine.cs`
-- `src/ScreenStudio.Core/Capture/WebcamCapture.cs`
-- `src/ScreenStudio.Core/Session/SessionOutputWriter.cs`
-- `src/ScreenStudio.Core/Session/SessionMetadata.cs`
-- `src/ScreenStudio.Core/Export/SessionLoader.cs`
-- `src/ScreenStudio.Core/Export/PreviewFrameRenderer.cs`
-- `src/ScreenStudio.Core/Export/ExportPipeline.cs`
-- `src/ScreenStudio.Core/Editing/TimelineEditDocument.cs`
-- `src/ScreenStudio.Core/Editing/TimelineMapper.cs`
-- `src/ScreenStudio.Core/Export/ExportRenderPlan.cs`
-- `src/ScreenStudio.Core/Export/OutputLayoutPlan.cs`
-- `src/ScreenStudio.Core/Export/OutputLayoutResolver.cs`
-- `src/ScreenStudio.Core/Compositing/FrameCompositor.cs`
-- `src/ScreenStudio.Core/Models/ExportSettings.cs`
-- `src/ScreenStudio.Core/Presets/ExportPresetStore.cs`
-- `src/ScreenStudio.App/MainWindow.xaml.cs`
-- `src/ScreenStudio.App/ExportWindow.xaml.cs`
+`MainWindow` is the recording-side shell and now owns more than just target selection.
 
-## Architectural Principles
+Its current responsibilities include:
 
-## 1. Non-Destructive by Default
+- capture-target selection
+- pre-record project settings state
+- bounded recording-region authoring
+- session-library browsing and session re-entry
+- global start/stop/show command routing
+- tray integration and close-to-tray behavior
+- truthful status text and recording-state messaging
+- launch into export for the active or selected openable session
 
-Session recordings are not rewritten during editing. Instead:
+### Key post-V1 shell additions
 
-- source media files stay intact
-- interaction metadata stays intact
-- timeline edits are stored separately
-- export-time reconstruction interprets everything at render time
+#### Pre-record defaults
 
-This is why `timeline_edits.json`, presets, focus regions, and content masks all fit the existing architecture cleanly.
+Before recording starts, the shell keeps an in-memory pre-record state backed by:
 
-## 2. Media and Presentation Are Separated
+- `PreRecordingProjectSettingsStore`
+- `SessionProjectSettingsDocument`
 
-The capture pipeline records:
+At actual recording start, those defaults are snapshotted into the session as `initial_export_settings.json`.
 
-- media streams
-- interaction metadata
+#### Session library
 
-The export pipeline decides how those inputs should look in the final output.
+The shell now uses:
 
-That separation is visible everywhere:
+- `SessionStoragePaths`
+- `SessionLibraryDiscoveryService`
+- `SessionLibraryThumbnailProvider`
+- `SessionLibraryUiStateStore`
 
-- cursor capture is disabled in WGC and reconstructed later
-- webcam is an independent stream rather than pre-baked into the screen capture
-- layout is resolved during preview/export
-- focus and mask tools are resolved during preview/export
+to browse the existing session root, remember selection, validate whether a session can be reopened, and expose `Open`, `Reveal`, `Reuse Settings`, `Refresh`, and interrupted-session discard actions.
 
-## 3. Preview and Export Share the Same Mental Model
+#### Recording region workflow
 
-The project increasingly routes preview and export through the same render logic:
+Partial-screen recording is implemented as a bounded workflow:
 
-- same session loading model
-- same timeline mapping model
-- same layout planning model
-- same presentation resolution model
-- same compositor
+- full selected display is still recorded through the existing WGC path
+- the selected region is persisted as a recording-region contract
+- export opens with crop pre-seeded from that region
+- the full recording remains the source of truth
 
-This is one of the most important architectural strengths in the repository.
+#### Global hotkeys and tray
+
+Phase 10D and 10E added:
+
+- global hotkeys for start, stop, and show
+- truthfulness rules for when a hotkey should actually be advertised
+- a Windows-native system tray entry point
+- close-to-tray instead of full shutdown on ordinary close
+
+The shell does not introduce a second recording command system. Tray actions and hotkeys route through the same guarded recording commands already used by the main UI.
+
+## `ExportWindow`
+
+`ExportWindow` is the authoring surface for post-record editing and export.
+
+Its current responsibilities include:
+
+- session bootstrap from `SessionLoader`
+- still preview and playback preview coordination
+- export settings mutation
+- timeline edit authoring
+- manual zoom authoring
+- webcam layout authoring
+- cursor visibility authoring
+- segment volume authoring
+- typing-suggestion review and apply flow
+- export preset save/load/import/export
+- copy-current-frame from the visible preview path
+- final export orchestration
+
+The export window uses the existing core model rather than introducing isolated UI-only subsystems for post-V1 features.
 
 ## Recording Architecture
 
-## Main Orchestrator: `RecordingSession`
+## `RecordingSession`
 
-`RecordingSession` is the central runtime coordinator for capture.
+`RecordingSession` remains the main recording orchestrator. It coordinates:
 
-Its responsibilities include:
+- session-folder creation
+- screen capture
+- optional webcam capture
+- system audio and mic capture
+- input telemetry capture
+- encode finalization
+- session artifact persistence
 
-- creating the session output folder
-- initializing screen capture
-- initializing input trackers
-- initializing audio capture
-- initializing the encoder path
-- initializing optional webcam capture
-- managing preview state vs recording state
-- starting and stopping the recording clock
-- finalizing artifacts and metadata
+### Recording lifecycle
 
-### Recording Lifecycle
+At runtime it moves through:
 
-```mermaid
-sequenceDiagram
-    participant UI as MainWindow
-    participant RS as RecordingSession
-    participant SC as ScreenCaptureEngine
-    participant WC as WebcamCapture
-    participant AT as Audio Capture
-    participant IT as Input Trackers
-    participant EN as Encoder
-    participant SW as SessionOutputWriter
+1. initialization
+2. preview-ready state
+3. recording start
+4. active recording
+5. finalization
+6. clean shutdown
 
-    UI->>RS: InitializeAsync(...)
-    RS->>RS: Create session folder
-    RS->>SC: Initialize screen capture
-    RS->>IT: Initialize cursor/click/keyboard trackers
-    RS->>AT: Initialize system audio and mic capture
-    RS->>EN: Initialize encoder
-    RS->>WC: Initialize webcam if enabled
-    RS->>SC: Start preview mode
+### New session-owned artifacts written at record time
 
-    UI->>RS: StartRecordingAsync()
-    RS->>WC: Start webcam first if enabled
-    RS->>RS: Start shared high-resolution clock
-    RS->>EN: Start encoder consumer task
-    RS->>SC: Switch into encoding mode
-    RS->>IT: Start trackers
-    RS->>AT: Start audio capture
+Post-V1 recording now persists more than the original V1 artifact set:
 
-    UI->>RS: StopRecordingAsync()
-    RS->>IT: Stop trackers
-    RS->>AT: Stop audio capture
-    RS->>SC: Stop producing frames
-    RS->>WC: Stop webcam and tail-fill if needed
-    RS->>EN: Drain frame queue and finalize MP4
-    RS->>RS: Stop clock
-    RS->>SW: Write metadata and event JSON
-```
+- `initial_export_settings.json`
+- optional recording-region contract inside the session settings document
+- `recording_lifecycle.json` during `Starting`, `Recording`, and `Finalizing`
+- `keyboard_events.json` with keyboard telemetry capture metadata
 
-## Screen Capture Path
+The lifecycle marker is deleted on clean completion and retained only to classify interrupted sessions after crashes or abnormal shutdown.
+
+## Screen capture
 
 ## `ScreenCaptureEngine`
 
-`ScreenCaptureEngine` is the main screen-frame producer.
+The screen recorder remains based on:
 
-### Confirmed Characteristics
+- Windows Graphics Capture
+- D3D11/DXGI interop
+- frame-rate gating
+- preview delivery plus encoded output
 
-- uses Windows Graphics Capture
-- uses D3D11
-- uses a free-threaded frame pool
-- explicitly disables cursor capture in WGC
-- supports preview mode and encoding mode
-- applies output-frame-rate gating with `_nextFrameTicks`
-- performs gap-fill frame repetition using the most recent encoded pixels
-- produces preview frames at a lower callback cadence than raw frame arrival
+The screen path still intentionally disables baked cursor capture so cursor behavior can be reconstructed later.
 
-### Why the Cursor Is Not Captured in Pixels
-
-This is a deliberate architectural choice.
-
-The system records cursor position and related input data separately so that export can later decide:
-
-- whether to smooth it
-- whether to hide it while idle
-- how to render the shape
-- how to apply clicks around it
-
-If the cursor were baked into `screen.mp4`, later presentation logic would be more limited.
-
-### Screen Capture Flow
-
-```mermaid
-flowchart TD
-    FRAME["WGC Frame Arrives"] --> COPY["Copy surface into staging texture"]
-    COPY --> MODE{"Encoding mode?"}
-    MODE -- No --> PREVIEW["Publish preview frame"]
-    MODE -- Yes --> GATE["Check _nextFrameTicks"]
-    GATE --> EARLY{"Too early?"}
-    EARLY -- Yes --> DROP["Skip frame for rate gating"]
-    EARLY -- No --> PIXELS["Map texture and read BGRA pixels"]
-    PIXELS --> GAP["Repeat last frame when slots were missed"]
-    GAP --> QUEUE["Enqueue FrameData for encoder"]
-    QUEUE --> PREVIEW2["Publish preview every second delivered frame"]
-```
-
-## Webcam Capture Path
+## Webcam capture
 
 ## `WebcamCapture`
 
-The webcam is treated as its own recorded stream rather than a live overlay permanently baked into the screen capture.
+The webcam is still recorded as its own media stream rather than composited during capture. This design is what enabled later export-time webcam layout modes and authored webcam ranges without changing the recording model.
 
-### Confirmed Characteristics
+## Input telemetry
 
-- uses WinRT `MediaCapture`
-- uses `MediaFrameReader`
-- writes `webcam.mp4`
-- tracks `StartOffsetTicks`
-- repeats the last available frame when needed to fill timing gaps
-- continues tail-filling until the session stop time on shutdown
+The input pipeline records:
 
-### Why Webcam Is Independent
+- cursor telemetry
+- click telemetry
+- keyboard telemetry
 
-Recording webcam separately gives the export pipeline later control over:
+The keyboard telemetry layer now also supports typing-burst suggestion generation for post-record editing assistance.
 
-- whether the webcam should appear at all
-- where it should appear
-- how large it should appear
-- whether its layout should react to zoom/output settings
+## Audio capture
 
-That choice is what enabled later PiP, reactive layout, and vertical layout work without redoing the recording model.
+The recording path persists source audio as independent tracks:
 
-## Input Telemetry Architecture
+- `system_audio.wav`
+- `mic_audio.wav`
 
-Input telemetry is collected under `src/ScreenStudio.Core/Cursor/`.
+Post-V1 audio work happens at export time rather than by rewriting these sources.
 
-### Main Components
+## Session Artifact Model
 
-- `CursorTracker`
-- `ClickTracker`
-- `KeyboardTracker`
+The session folder is a structured replay package, not just loose files.
 
-### Persisted Models
+### Core source artifacts
 
-- `CursorSample`
-- `ClickEvent`
-- `KeyboardEvent`
+| Artifact | Purpose |
+| --- | --- |
+| `screen.mp4` | primary screen recording |
+| `webcam.mp4` | optional webcam recording |
+| `system_audio.wav` | optional system audio |
+| `mic_audio.wav` | optional microphone audio |
+| `session_metadata.json` | capture dimensions, timing, offsets, and media flags |
 
-### Roles
+### Input telemetry artifacts
 
-`CursorTracker`
+| Artifact | Purpose |
+| --- | --- |
+| `cursor_events.json` | cursor samples |
+| `click_events.json` | click events |
+| `keyboard_events.json` | keyboard telemetry for HUD and typing suggestions |
 
-- records cursor motion samples with timestamps
+### Authored metadata artifacts
 
-`ClickTracker`
+| Artifact | Purpose |
+| --- | --- |
+| `timeline_edits.json` | timeline speed-edit document |
+| `manual_zoom_events.json` | edited-time manual zoom events |
+| `webcam_layout_events.json` | edited-time webcam layout ranges |
+| `cursor_hidden_ranges.json` | edited-time cursor visibility ranges |
+| `segment_volume_ranges.json` | edited-time source-audio gain ranges |
 
-- records click timing, position, and button information
+### Session bootstrap and recovery artifacts
 
-`KeyboardTracker`
+| Artifact | Purpose |
+| --- | --- |
+| `initial_export_settings.json` | recording-start snapshot of export/project defaults |
+| `recording_lifecycle.json` | transient recovery marker for interrupted recordings |
 
-- records shortcut-oriented keyboard state
-- intentionally focuses on modifier-based and shortcut-relevant interactions rather than all typed text
-
-### Why This Matters
-
-The cursor, click, and keyboard overlays shown during preview/export are not raw capture artifacts. They are reconstructed presentation decisions derived from this telemetry layer.
-
-## Audio Architecture
-
-### Components
-
-- `SystemAudioCapture`
-- `MicrophoneCapture`
-
-### Characteristics
-
-- system audio uses WASAPI loopback
-- microphone audio is captured independently
-- system audio includes a silence keep-alive strategy so loopback capture does not stall on silence
-
-### Export-Time Audio Model
-
-Later phases introduced:
-
-- `AudioExportPlan`
-- `AudioExportPlanBuilder`
-- `AudioEditGraphBuilder`
-
-This means audio is not just blindly muxed. It is planned against the edited timeline so that trim/cut/speed behavior aligns with the rendered video.
-
-## Session Persistence Model
-
-## `SessionOutputWriter` and `SessionMetadata`
-
-At recording stop, the session is materialized into a folder of explicit artifacts.
-
-### Artifact Set
-
-```mermaid
-flowchart TD
-    SESSION["Recording Session"] --> SCREEN["screen.mp4"]
-    SESSION --> WEBCAM["webcam.mp4 (optional)"]
-    SESSION --> SYSA["system_audio.wav (optional)"]
-    SESSION --> MICA["mic_audio.wav (optional)"]
-    SESSION --> CUR["cursor_events.json"]
-    SESSION --> CLK["click_events.json"]
-    SESSION --> KEY["keyboard_events.json"]
-    SESSION --> META["session_metadata.json"]
-    SESSION --> EDITS["timeline_edits.json (later editing)"]
-```
-
-### `session_metadata.json`
-
-The metadata model includes session-level facts such as:
-
-- screen width and height
-- target FPS
-- total frame count
-- dropped frame count
-- session duration
-- audio capture flags and offsets
-- webcam captured flag
-- webcam dimensions
-- webcam FPS
-- webcam start offset ticks
-
-This file is critical because the export system does not infer everything from media files alone.
+Not every session contains every file, but the loader knows how to default missing optional documents.
 
 ## Session Loading Architecture
 
 ## `SessionLoader`
 
-`SessionLoader` is the bridge between the recording world and the editing/export world.
+`SessionLoader` is the single typed entry point from a persisted session folder into preview/export runtime.
 
-It loads:
+It now loads:
 
-- `screen.mp4`
-- optional audio tracks
-- optional `webcam.mp4`
-- `session_metadata.json`
-- `timeline_edits.json`
-- cursor/click/keyboard JSON
+- recorded media
+- audio presence and offsets
+- cursor/click/keyboard telemetry
+- timeline edits
+- manual zoom
+- webcam layout
+- cursor visibility
+- segment volume
+- session-owned initial export settings
+- recording region contract
 
-Its output is a typed `RecordingSessionData` object used by preview and export.
+This keeps preview, export, and reuse-settings behavior aligned on one canonical session-read path.
 
-### Why This Matters
+## Editing and Authored Metadata Architecture
 
-The session folder is not a loose bag of files. It is a versioned, structured input package for the render pipeline.
+## Timeline editing
 
-## Editing Architecture
+The core time model remains:
 
-## Timeline Model
+- `TimelineEditDocument`
+- `TimelineValidator`
+- `CompiledTimeline`
+- `TimelineMapper`
 
-The editing model lives under `src/ScreenStudio.Core/Editing/`.
+The system maps edited time back to source time instead of destructively trimming media. All later authored layers are evaluated against this edited-time model.
 
-Main files:
+## Manual zoom
 
-- `TimelineEditDocument.cs`
-- `TimelineSegment.cs`
-- `CompiledTimeline.cs`
-- `TimelineValidator.cs`
-- `TimelineMapper.cs`
+Manual zoom authoring was added as its own edited-time document and preview/export resolver path, replacing the earlier purely click-driven zoom assumptions for bounded authoring scenarios.
 
-### Core Editing Decision
+## Webcam layout
 
-The project uses a segment-based non-destructive edit model, not a general-purpose timeline graph.
+Webcam layout is modeled through:
 
-Each segment stores:
+- `WebcamLayoutEvent`
+- `WebcamLayoutDocument`
+- `WebcamLayoutValidator`
+- `WebcamLayoutTimelineResolver`
+- `WebcamLayoutEditOperations`
 
-- source start
-- source end
-- speed factor
+The authored model is range-based, not point-in-time only. Each event range can drive:
 
-From there, the system compiles a derived edited timeline with explicit edited-time ranges.
+- `PictureInPicture`
+- `Hidden`
+- `FullScreen`
 
-### Timeline Flow
+outside the authored range, behavior falls back to default PiP when webcam output is otherwise enabled.
 
-```mermaid
-flowchart TD
-    DOC["timeline_edits.json"] --> VALIDATE["TimelineValidator"]
-    VALIDATE --> NORMALIZE["Normalize and merge segments"]
-    NORMALIZE --> COMPILED["CompiledTimeline"]
-    COMPILED --> MAP1["MapEditedToSource(...)"]
-    COMPILED --> MAP2["MapSourceToEdited(...)"]
-    MAP1 --> PREVIEW["PreviewFrameRenderer"]
-    MAP1 --> EXPORT["ExportPipeline"]
-    MAP1 --> AUDIO["AudioEditGraphBuilder"]
-```
+## Cursor visibility
 
-### Why This Matters
+Cursor visibility is modeled through:
 
-This model is simple enough to stay deterministic and testable, while still enabling:
+- `CursorVisibilityRange`
+- `CursorVisibilityDocument`
+- `CursorVisibilityValidator`
+- `CursorVisibilityEditOperations`
+- `CursorVisibilityTimelineResolver`
 
-- trims
-- cuts
-- speed changes
-- reset
+This keeps cursor-hidden authoring independent from cursor smoothing, cursor scale, and click-style presentation settings.
 
-It is one of the reasons the repository has been able to add editing without destabilizing the renderer.
+## Segment volume
+
+Per-segment source-audio gain is modeled through:
+
+- `SegmentVolumeRange`
+- `SegmentVolumeDocument`
+- `SegmentVolumeValidator`
+- `SegmentVolumeEditOperations`
+
+These ranges affect recorded source audio only. Background music and click sounds remain separate export-only layers.
+
+## Typing suggestions
+
+Typing-burst review is intentionally lighter-weight than the persisted authoring documents above.
+
+The system uses:
+
+- `TypingBurstSuggestionEngine`
+- `TypingBurstSuggestionReviewOperations`
+
+to compute suggestions from keyboard telemetry and click-aware filtering, then allows the export window to:
+
+- jump to a suggestion
+- apply it as an ordinary timeline edit
+- dismiss it in memory
+
+Accepted suggestions become normal timeline edits through the existing edit path rather than a second persistent subsystem.
 
 ## Preview Architecture
 
 ## `PreviewFrameRenderer`
 
-Preview is not an unrelated UI-only implementation. It is a render path that reuses the same core ideas as final export.
+`PreviewFrameRenderer` is the shared still-preview renderer. At a high level it:
 
-### Confirmed Preview Behavior
+1. loads session-backed data
+2. compiles the edited timeline
+3. maps edited preview time to source time
+4. resolves output layout and presentation state
+5. decodes screen and optional webcam source frames
+6. composites the final preview frame
 
-`PreviewFrameRenderer`:
+### Shared preview inputs
 
-- compiles the current timeline
-- maps edited preview time to source time
-- resolves render plan and layout
-- decodes the screen frame for the mapped source time
-- decodes webcam when available
-- resolves cursor, zoom, click, keyboard HUD, and other presentation state
-- invokes `FrameCompositor`
+The still preview now evaluates the same major authored layers as export:
 
-### Preview Flow
+- timeline edits
+- manual zoom
+- cursor presentation
+- click indicators
+- keyboard HUD
+- webcam layout
+- cursor visibility
+- output size/layout settings
+- background image settings
+- crop bootstrap from recording region
 
-```mermaid
-sequenceDiagram
-    participant UI as ExportWindow
-    participant PFR as PreviewFrameRenderer
-    participant TL as TimelineMapper
-    participant PLAN as Render/Layout Planning
-    participant DECODE as Frame Readers
-    participant COMP as FrameCompositor
+## `PreviewPlaybackSession`
 
-    UI->>PFR: Render(playheadTime, exportSettings)
-    PFR->>TL: Map edited time to source time
-    PFR->>PLAN: Resolve render plan and layout
-    PFR->>DECODE: Decode screen frame at source time
-    PFR->>DECODE: Decode webcam frame if present
-    PFR->>PFR: Resolve cursor/zoom/click/HUD/focus/mask state
-    PFR->>COMP: Composite final preview frame
-    COMP-->>UI: Bitmap for preview surface
-```
+Playback preview is a distinct coordination layer over the same session/render model. It exists so the export editor can exercise timing-sensitive behavior without inventing a second representation of the session.
 
-### Immediate Preview Refresh in Phase 6B
+## Render Planning and Layout
 
-`ExportWindow.xaml.cs` contains a narrow refresh path so that focus-region and content-mask controls update preview immediately without turning every setting mutation into a preview rerender.
+Render planning resolves geometry before the compositor draws pixels.
 
-This is an intentional UX-performance compromise rather than an inconsistency.
+### Main planning types
 
-## Export Architecture
+- `ExportRenderPlan`
+- `OutputLayoutResolver`
+- platform-preset resolution
 
-## `ExportPipeline`
+### Current layout responsibilities
 
-`ExportPipeline` is the main offline renderer/exporter.
+The layout layer resolves:
 
-### Confirmed Responsibilities
+- output canvas size
+- platform-preset defaults
+- custom width/height output size
+- crop and framing geometry
+- screen rect
+- safe areas for overlays such as webcam and keyboard HUD
 
-- load session data
-- compile the edited timeline
-- build cursor presentation and zoom state machinery
-- resolve render plan and output layout
-- iterate edited output frames
-- map each edited timestamp to source time
-- decode screen and optional webcam frames
-- composite through `FrameCompositor`
-- encode an intermediate composited video
-- finish as either:
-  - MP4 with timeline-aware audio
-  - GIF via transcode
+Post-V1 output sizing work extends the existing layout system rather than bypassing it.
 
-### Export Sequence
-
-```mermaid
-sequenceDiagram
-    participant UI as ExportWindow
-    participant EP as ExportPipeline
-    participant SL as SessionLoader
-    participant TL as TimelineMapper
-    participant PLAN as Render/Layout Planning
-    participant FR as Frame Readers
-    participant FC as FrameCompositor
-    participant ENC as Intermediate Encoder
-    participant AUD as Audio Plan
-    participant OUT as Final Output
-
-    UI->>EP: ExportAsync(sessionPath, settings, outputPath)
-    EP->>SL: Load session data
-    EP->>TL: Compile timeline edits
-    EP->>PLAN: Resolve render plan and output layout
-    loop For each edited output frame
-        EP->>TL: Map edited time to source time
-        EP->>FR: Decode screen frame
-        EP->>FR: Decode webcam frame if needed
-        EP->>EP: Resolve cursor/zoom/click/HUD/focus/mask state
-        EP->>FC: Composite frame
-        FC-->>ENC: BGRA frame
-    end
-    EP->>ENC: Finalize intermediate video
-    alt MP4
-        EP->>AUD: Build timeline-aware audio plan
-        AUD-->>OUT: Final MP4 mux
-    else GIF
-        EP->>OUT: GIF transcode via palette workflow
-    end
-```
-
-## Render Planning and Output Layout
-
-## `ExportRenderPlan`
-
-`ExportRenderPlan` holds render-level decisions derived from output settings.
-
-Its purpose is to answer questions like:
-
-- what output size should be used
-- what format branch applies
-- what rules should govern the current export
-
-## `OutputLayoutPlan`
-
-`OutputLayoutPlan` is more specific about geometry.
-
-It includes data such as:
-
-- `ScreenRect`
-- `WebcamSafeRect`
-- `KeyboardHudSafeRect`
-- `ScreenScale`
-
-## `OutputLayoutResolver`
-
-`OutputLayoutResolver` turns requested output settings into concrete layout geometry.
-
-This is where the product becomes destination-aware.
-
-### Layout Planning Flow
-
-```mermaid
-flowchart TD
-    SETTINGS["ExportSettings"] --> FORMAT["ExportRenderPlan"]
-    SETTINGS --> PRESET["PlatformExportPresetResolver"]
-    PRESET --> LAYOUT["OutputLayoutResolver"]
-    FORMAT --> LAYOUT
-    LAYOUT --> PLAN["OutputLayoutPlan"]
-    PLAN --> SCREENRECT["ScreenRect"]
-    PLAN --> WEBCAMSAFE["WebcamSafeRect"]
-    PLAN --> KEYBOARDSAFE["KeyboardHudSafeRect"]
-    PLAN --> SCALE["ScreenScale"]
-```
-
-### Why This Matters
-
-Before explicit layout planning, overlays and screen fit tend to drift into assumptions tied to one canvas model.
-
-With the current design:
-
-- vertical output is explicit
-- safe areas are explicit
-- the compositor receives geometry rather than guessing geometry
-
-## Platform Presets vs Reusable Presets
-
-This repository now has two different preset concepts.
-
-## Platform Presets
-
-Implemented through `PlatformExportPresetResolver`.
-
-These are thin runtime defaults that adapt layout and output settings for destinations.
-
-Examples of what they influence:
-
-- output aspect ratio intent
-- vertical layout defaults
-- destination-specific sizing behavior
-
-## Reusable Presets
-
-Implemented through:
-
-- `ExportPresetDocument`
-- `ExportPresetStore`
-
-These persist real user-configured export state to JSON.
-
-### Preset Model
-
-```mermaid
-flowchart TD
-    USERSETTINGS["Current ExportSettings"] --> CLONE["Clone full settings state"]
-    CLONE --> DOC["ExportPresetDocument"]
-    DOC --> STORE["ExportPresetStore JSON persistence"]
-    STORE --> LOAD["Load preset later"]
-    LOAD --> WINDOW["ExportWindow applies preset"]
-    WINDOW --> PREVIEW["Preview reflects restored state"]
-    WINDOW --> EXPORT["Export uses restored state"]
-```
-
-### Why Both Exist
-
-Platform presets answer:
-
-- "What should the app default to for this destination?"
-
-Reusable presets answer:
-
-- "What exact state do I want to save and reapply later?"
-
-That separation is appropriate and already reflected in the codebase.
-
-## Presentation Resolvers
-
-Several features resolve render-time state from session data plus export settings.
-
-### Examples
-
-- cursor presentation resolution
-- zoom state generation
-- focus region resolution
-- content mask resolution
-- reactive webcam layout resolution
-
-The common pattern is:
-
-- store authoring settings in stable models
-- resolve them against current time and current layout
-- feed the resolved result into `FrameCompositor`
-
-This keeps the compositor focused on drawing rather than on interpreting user input or persisted configuration.
-
-## Focus Region and Content Mask Architecture
-
-## Models
-
-- `FocusRegionSettings`
-- `ContentMaskSettings`
-- both wired into `ExportSettings`
-
-## Resolvers
-
-- `FocusRegionResolver`
-- `ContentMaskResolver`
-
-## Rendering
-
-- `FocusRegionRenderer`
-- `ContentMaskRenderer`
-- integrated into `FrameCompositor`
-
-### Coordinate System Decision
-
-Focus and mask data are stored in normalized source coordinates rather than output-canvas coordinates.
-
-This is important because the same source recording may be rendered into different output layouts. By storing intent relative to the source and resolving later, the tool remains layout-aware.
-
-### Focus and Mask Flow
-
-```mermaid
-flowchart TD
-    SETTINGS["ExportSettings.FocusRegion / ContentMask"] --> NORMALIZED["Normalized source-space bounds"]
-    NORMALIZED --> RESOLVE["Resolve against current ScreenRect and source dimensions"]
-    RESOLVE --> CANVASRECT["Canvas-space rects for current output layout"]
-    CANVASRECT --> MASK["ContentMaskRenderer"]
-    CANVASRECT --> FOCUS["FocusRegionRenderer"]
-    MASK --> COMPOSITOR["FrameCompositor"]
-    FOCUS --> COMPOSITOR
-```
-
-## Compositing Architecture
+## Compositing and Presentation Architecture
 
 ## `FrameCompositor`
 
-`FrameCompositor` is where the final visual frame is assembled.
+`FrameCompositor` is the final frame assembly point.
 
-It is one of the most important files in the repository because it defines actual layer order.
+Post-V1 it now additionally handles:
 
-### Confirmed Layer Order
+- background image loading and caching
+- custom cursor image loading and caching
+- richer click indicator variants
+- webcam layout modes beyond fixed PiP assumptions
 
-The current compositor order is:
+### Current conceptual layer order
+
+The compositor still follows a layered draw order:
 
 1. background
-2. optional zoom matrix
-3. shadow
-4. clipped screen bitmap, optionally blurred
-5. content mask inside the clipped screen layer
-6. focus region spotlight inside the clipped screen layer
-7. cursor
-8. click indicators
-9. restore zoom transform
-10. webcam PiP in canvas space
-11. keyboard HUD in canvas space
+2. zoom-space screen transform when active
+3. framed/clipped screen content
+4. source-space mask and focus effects
+5. cursor and click presentation
+6. canvas-space overlays such as webcam and keyboard HUD
 
-### Why This Order Matters
+### Important presentation consequences
 
-This ordering encodes several important product decisions:
+- the screen is the zooming plane
+- webcam and keyboard HUD remain canvas-space overlays
+- cursor presentation is reconstructed from telemetry and authoring state
+- cursor visibility and click style are render-time decisions
+- background framing and output layout are resolved before compositing
 
-- screen content can zoom, but webcam does not zoom with it
-- content masking hides underlying screen content before focus and pointer overlays
-- the focus spotlight affects the clipped screen layer, not the whole canvas
-- cursor and click feedback remain visible after focus/mask processing
-- webcam and keyboard HUD are fixed canvas overlays
+## Cursor presentation
 
-### Compositor Layer Diagram
+Cursor presentation is now influenced by:
 
-```mermaid
-flowchart TD
-    BG["1. Background"] --> ZOOM["2. Apply zoom transform if active"]
-    ZOOM --> SHADOW["3. Draw screen shadow"]
-    SHADOW --> SCREEN["4. Draw clipped screen bitmap"]
-    SCREEN --> MASK["5. Draw content mask inside screen layer"]
-    MASK --> SPOT["6. Draw focus spotlight inside screen layer"]
-    SPOT --> CURSOR["7. Draw cursor"]
-    CURSOR --> CLICKS["8. Draw click indicators"]
-    CLICKS --> RESTORE["9. Restore zoom transform"]
-    RESTORE --> WEBCAM["10. Draw webcam PiP in canvas space"]
-    WEBCAM --> HUD["11. Draw keyboard HUD in canvas space"]
+- cursor telemetry
+- smoothing enabled or disabled
+- cursor scale
+- custom cursor image and hotspot
+- cursor-hidden edited ranges
+
+This keeps cursor rendering flexible without changing the capture format.
+
+## Webcam presentation
+
+The webcam renderer and compositor now support:
+
+- `PictureInPicture`
+- `Hidden`
+- `FullScreen`
+
+`FullScreen` renders into the resolved screen rect with aspect-fill crop. `Hidden` skips webcam drawing entirely.
+
+## Audio Export Architecture
+
+Post-V1 audio export is no longer just a simple mux step.
+
+### Main audio components
+
+- `AudioExportPlan`
+- `AudioExportPlanBuilder`
+- `AudioEditGraphBuilder`
+
+### Inputs considered by the audio pipeline
+
+- recorded system audio
+- recorded mic audio
+- edited timeline mapping
+- per-segment source-audio gain ranges
+- looping background music
+- one-shot click-sound layers
+
+### Audio design principle
+
+Recorded source tracks remain the source of truth. Export-only audio additions such as background music and click sounds are layered during export planning rather than being written back into the session.
+
+## Export Pipeline Architecture
+
+## `ExportPipeline`
+
+`ExportPipeline` is the end-to-end offline renderer and packager.
+
+At a high level it:
+
+1. loads the session through `SessionLoader`
+2. compiles the edited timeline
+3. resolves the render plan and output layout
+4. iterates edited-time frames
+5. maps each output timestamp to source time
+6. decodes required source media
+7. renders through `FrameCompositor`
+8. builds the final audio plan
+9. packages MP4 or GIF output
+
+### Post-V1 export changes carried by the same pipeline
+
+The pipeline now handles:
+
+- hardware encoder capability-aware export decisions
+- hardware-accelerated integration when available
+- image backgrounds
+- richer cursor and click presentation
+- webcam layout modes
+- cursor-hidden ranges
+- segment-volume ranges
+- background music and click sounds
+- custom output size
+
+GIF behavior remains separate from audio-bearing MP4 behavior, and export-only audio layers stay within the MP4 path.
+
+## Presets and Settings Architecture
+
+## `ExportSettings`
+
+`ExportSettings` has grown into the main cross-preview/export settings contract. Beyond earlier V1 controls, it now carries post-V1 fields for:
+
+- background image and fit mode
+- cursor smoothing
+- cursor scale
+- click indicator style
+- custom cursor image and hotspot
+- webcam reactive and PiP settings
+- background music
+- click sounds
+- output width and height
+
+## Reusable export presets
+
+`ExportPresetStore` persists reusable export states. Phase 10C extended this system with:
+
+- import preview and validation
+- duplicate-name resolution
+- overwrite confirmation on file export
+- normalization of imported settings where unsupported fields need safe defaults
+
+## Pre-record defaults
+
+`PreRecordingProjectSettingsStore` is separate from reusable export presets. It stores the shell-side defaults used before a new recording starts, and those defaults are snapshotted into each session through `initial_export_settings.json`.
+
+## Session Library, Recovery, and Workflow Re-entry
+
+The shell-side session library is now a meaningful subsystem.
+
+### Discovery and classification
+
+`SessionLibraryDiscoveryService` classifies sessions based on actual artifact health, including:
+
+- openable sessions
+- incomplete sessions
+- corrupt sessions
+- interrupted sessions
+
+This is backed by:
+
+- validation of required artifacts
+- lifecycle-marker inspection
+- openable-session gating for export re-entry
+
+### Reuse and recovery
+
+The library also supports:
+
+- reusing prior session settings
+- thumbnail-backed browsing
+- selection persistence
+- discard of interrupted sessions that cannot be reopened safely
+
+This work was intentionally kept file-based and compatible with the existing session-root model rather than adding a database-backed project system.
+
+## Runtime Productivity Features
+
+The current shell also includes lightweight productivity features built on the existing architecture:
+
+- truthful hotkey advertisement
+- global quick-access recording commands
+- system tray menu with truthful primary action
+- copy-current-frame from the live export preview surface
+- bounded custom output sizing for one-off exports
+
+These features reuse existing command seams and render paths rather than inventing parallel ones.
+
+## Validation Snapshot
+
+The latest repository context records the following verified baseline for the implemented 11E state:
+
+```powershell
+dotnet build src\ScreenStudio.Core\ScreenStudio.Core.csproj -c Debug --nologo
+.\build-app.ps1
+dotnet test tests\ScreenStudio.Core.Tests\ScreenStudio.Core.Tests.csproj -v minimal
 ```
 
-## Motion Blur
+Recorded results:
 
-Motion blur exists inside the compositor, but its current implementation should be described precisely:
+- core build passing
+- app build passing
+- `305` passing tests on `net9.0-windows10.0.19041.0`
+- `305` passing tests on `net10.0-windows10.0.19041.0`
 
-- it is driven by zoom scale delta
-- it uses Gaussian blur
-- it is not directional motion-vector blur
+## Key Mental Model for Future Changes
 
-That distinction matters because it affects performance expectations and future extension work.
+The most useful way to reason about this codebase now is:
 
-## Webcam Rendering Architecture
-
-## `WebcamRenderer`
-
-Webcam frames are rendered after zoom restoration, so they stay anchored to the output canvas.
-
-### Confirmed Behavior
-
-- the webcam stream is center-cropped to square before fitting into PiP geometry
-- the shape can be circular or rounded-rectangle
-- in vertical layouts the webcam is constrained to resolved safe areas
-- reactive webcam behavior is layout-constrained
-
-### Consequence
-
-The webcam behaves like a presenter overlay, not like part of the captured screen plane.
-
-That is consistent with how the rest of the system treats destination-aware composition.
-
-## Keyboard HUD Architecture
-
-## `KeyboardHudRenderer`
-
-The keyboard HUD is also rendered in canvas space after zoom restoration.
-
-This means:
-
-- it does not zoom with the screen
-- it follows its own safe-area layout rules
-- it is resolved from keyboard event metadata at the currently mapped source time
-
-## MainWindow Runtime Architecture
-
-## `MainWindow.xaml.cs`
-
-The main application window is responsible for the live recording workflow.
-
-### MainWindow Responsibilities
-
-- target selection
-- camera enumeration and selection
-- preview display
-- start/stop recording
-- export launch
-
-### MainWindow Interaction Flow
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant MW as MainWindow
-    participant Picker as GraphicsCapturePicker
-    participant RS as RecordingSession
-    participant EW as ExportWindow
-
-    User->>MW: Pick capture target
-    MW->>Picker: Show picker
-    Picker-->>MW: GraphicsCaptureItem
-    MW->>RS: Create and initialize recording session
-    RS-->>MW: Preview frames
-
-    User->>MW: Start recording
-    MW->>RS: StartRecordingAsync()
-
-    User->>MW: Stop recording
-    MW->>RS: StopRecordingAsync()
-
-    User->>MW: Export
-    MW->>EW: Open export window for session folder
-```
-
-## ExportWindow Runtime Architecture
-
-## `ExportWindow.xaml.cs`
-
-The export window is the authoring surface for preview and export settings.
-
-### Confirmed Responsibilities
-
-- load session data
-- render preview frames
-- apply timeline edits
-- save and load reusable presets
-- apply platform presets
-- mutate export settings
-- trigger final export through `ExportPipeline`
-
-### ExportWindow Interaction Flow
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant EW as ExportWindow
-    participant SL as SessionLoader
-    participant PFR as PreviewFrameRenderer
-    participant EPS as ExportPresetStore
-    participant EP as ExportPipeline
-
-    EW->>SL: Load session folder
-    SL-->>EW: RecordingSessionData
-
-    User->>EW: Change playhead or settings
-    EW->>PFR: Render current preview frame
-    PFR-->>EW: Preview bitmap
-
-    User->>EW: Save preset
-    EW->>EPS: Persist current ExportSettings
-
-    User->>EW: Apply preset
-    EW->>EPS: Load preset
-    EW->>PFR: Re-render preview
-
-    User->>EW: Export
-    EW->>EP: ExportAsync(...)
-```
-
-## End-to-End Data Model
-
-From a systems perspective, the project revolves around four data categories:
-
-## 1. Source Media
-
-- `screen.mp4`
-- `webcam.mp4`
-- `system_audio.wav`
-- `mic_audio.wav`
-
-## 2. Interaction Metadata
-
-- cursor samples
-- click events
-- keyboard events
-
-## 3. Session Metadata
-
-- dimensions
-- frame counts
-- durations
-- flags
-- offsets
-
-## 4. Authoring Metadata
-
-- `timeline_edits.json`
-- reusable preset documents
-- focus-region settings
-- content-mask settings
-- output format/layout settings
-
-These categories combine during preview/export to produce the final rendered output.
-
-## Design Consequences of the Current Architecture
-
-## Strengths
-
-### Shared Preview/Export Model
-
-Because preview and export use the same core render logic, the system avoids an entire class of bugs where the preview lies about what export will do.
-
-### Non-Destructive Session Model
-
-The project can continue to add new presentation tooling without invalidating previously recorded sessions, because raw source artifacts remain stable and interpretation happens later.
-
-### Clear Separation of Responsibility
-
-- capture produces data
-- editing remaps time
-- layout resolves geometry
-- resolvers interpret state
-- compositor draws pixels
-- export packages output
-
-That is a healthy architectural split.
-
-## Current Tradeoffs
-
-### Not a General-Purpose NLE
-
-The timeline model is intentionally constrained. That keeps it simple and deterministic, but it also means the editor is not modeled as a multi-track graph.
-
-### Desktop Build Verification Is Environment-Sensitive
-
-The core architecture is validated in build/tests, but the app shell still depends on the practical realities of WinUI and Windows App SDK tooling.
-
-### Some Presentation Effects Are Intentionally First-Generation
-
-Examples:
-
-- motion blur is Gaussian, not directional
-- cursor rendering is telemetry-driven rather than from raw captured pixels
-
-These are reasonable tradeoffs for the current architecture, but they should be documented honestly.
-
-## Test and Verification Architecture
-
-The test suite is concentrated in `tests/ScreenStudio.Core.Tests/`.
-
-The current repository history shows targeted test coverage around:
-
-- timeline editing
-- audio edit graph planning
-- audio export planning
-- GIF export settings
-- cursor presentation
-- reactive webcam layout
-- webcam PiP
-- motion blur
-- keyboard HUD
-- output layout resolution
-- preset persistence
-- focus-region resolution
-- content-mask resolution
-- compositor behavior for focus and mask layers
-
-## Current Verification Snapshot
-
-As documented in the latest repository context:
-
-- core build passes
-- tests pass with 95 tests on `net9.0-windows10.0.19041.0`
-- tests pass with 95 tests on `net10.0-windows10.0.19041.0`
-- app CLI build remains blocked by the known `MSB4062` PRI tooling issue
-- Visual Studio remains the meaningful WinUI verification path
-
-## Practical Mental Model for Future Work
-
-When changing this codebase, the most useful way to think about it is:
-
-- `RecordingSession` owns capture orchestration
-- session artifacts define replayable truth
+- `MainWindow` owns recording-entry workflow, shell affordances, and session re-entry
+- `RecordingSession` owns capture orchestration and session artifact creation
+- the session folder is replayable truth
 - `SessionLoader` turns that truth into typed runtime data
-- timeline editing changes time, not media files
-- layout planning changes geometry
-- presentation resolvers change interpretation
-- `FrameCompositor` changes final pixels
-- export packaging changes output format and audio handling
+- edited-time documents add behavior without rewriting source media
+- `PreviewFrameRenderer` and `ExportPipeline` evaluate the same authored model
+- layout and presentation are resolved before drawing
+- `FrameCompositor` is the final pixel assembly point
+- audio export is timeline-aware and layered at export time
 
-If new work preserves that structure, it will likely fit the system cleanly.
+If new work preserves those boundaries, it will fit the implemented system cleanly.
 
-## Final Architecture Summary
+## Final Summary
 
-ScreenStudio Windows is now a layered recording-and-reconstruction system:
+ScreenStudio Windows is no longer just a V1 recorder/exporter. It is now a layered desktop recording and reconstruction system with:
 
-- WinUI starts and manages recording sessions
-- capture components record media and metadata into a session folder
-- editing metadata remaps time non-destructively
-- preview and export both reload the session and reconstruct presentation state
-- layout planning resolves how the output should be composed
-- the compositor assembles the final frame in a precise layer order
-- the export pipeline packages the rendered result as MP4 or GIF
+- session-owned workflow bootstrap
+- richer non-destructive authored metadata
+- shared preview/export rendering
+- expanded compositor and audio planning
+- validated session-library re-entry and recovery
+- shell productivity features such as hotkeys and tray access
 
-That is the current real architecture of the repository.
+All of that still sits on the same central architectural decision: capture source truth once, then rebuild presentation later.

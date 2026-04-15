@@ -114,6 +114,26 @@ public sealed class ExportPresetStoreTests
     }
 
     [Fact]
+    public void Create_WithOneOffCustomDimensions_RoundTripsExactCanvasSize()
+    {
+        using var temp = new TemporaryPresetDirectory();
+        var store = new ExportPresetStore(temp.Path);
+
+        var settings = CreateSettings();
+        settings.PlatformExportPreset = PlatformExportPreset.Custom;
+        settings.OutputLayoutPreset = OutputLayoutPreset.SourceDefault;
+        settings.OutputWidth = 1440;
+        settings.OutputHeight = 1440;
+
+        var created = store.Create("Square Snapshot", settings);
+        var loaded = store.Load(created.PresetId);
+
+        Assert.Equal(PlatformExportPreset.Custom, loaded.Settings.PlatformExportPreset);
+        Assert.Equal(1440, loaded.Settings.OutputWidth);
+        Assert.Equal(1440, loaded.Settings.OutputHeight);
+    }
+
+    [Fact]
     public void Create_RejectsDuplicateNames_CaseInsensitively()
     {
         using var temp = new TemporaryPresetDirectory();

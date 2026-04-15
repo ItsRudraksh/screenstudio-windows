@@ -72,6 +72,23 @@ public class OutputLayoutResolverTests
     }
 
     [Fact]
+    public void Resolve_CustomSquareDimensions_StayAuthoritativeAcrossLayouts()
+    {
+        var settings = new ExportSettings
+        {
+            PlatformExportPreset = PlatformExportPreset.Custom,
+            OutputLayoutPreset = OutputLayoutPreset.Vertical9x16,
+            OutputWidth = 1440,
+            OutputHeight = 1440,
+        };
+
+        var plan = OutputLayoutResolver.Resolve(1920, 1080, settings);
+
+        Assert.Equal(1440, plan.CanvasWidth);
+        Assert.Equal(1440, plan.CanvasHeight);
+    }
+
+    [Fact]
     public void Resolve_SourceDefaultCrop_FitsUsingViewportAspectRatio()
     {
         var settings = new ExportSettings
