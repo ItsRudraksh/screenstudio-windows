@@ -142,6 +142,55 @@
                                    Text="Edited duration: --"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
+                        <Border Padding="10"
+                                CornerRadius="6"
+                                Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Typing Burst Suggestions"
+                                           Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="TypingBurstSuggestionSummaryText"
+                                           Text="Typing burst suggestions unavailable for this session."
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="WrapWholeWords" />
+                                <ListView x:Name="TypingBurstSuggestionList"
+                                          MaxHeight="180"
+                                          Visibility="Collapsed"
+                                          SelectionMode="Single"
+                                          IsItemClickEnabled="False"
+                                          DisplayMemberPath="Summary"
+                                          SelectionChanged="OnTypingBurstSuggestionSelectionChanged" />
+                                <StackPanel x:Name="TypingBurstSuggestionSelectionPanel"
+                                            Spacing="6"
+                                            Visibility="Collapsed">
+                                    <TextBlock x:Name="TypingBurstSuggestionSelectedTitleText"
+                                               Text="Selected suggestion"
+                                               Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="TypingBurstSuggestionDetailText"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="WrapWholeWords" />
+                                    <Grid ColumnDefinitions="Auto,Auto,Auto,*"
+                                          ColumnSpacing="8">
+                                        <Button x:Name="JumpToTypingSuggestionButton"
+                                                Content="Jump to"
+                                                IsEnabled="False"
+                                                Click="OnJumpToTypingSuggestionClick" />
+                                        <Button x:Name="ApplyTypingSuggestionButton"
+                                                Grid.Column="1"
+                                                Content="Apply"
+                                                IsEnabled="False"
+                                                Click="OnApplyTypingSuggestionClick" />
+                                        <Button x:Name="DismissTypingSuggestionButton"
+                                                Grid.Column="2"
+                                                Content="Dismiss"
+                                                IsEnabled="False"
+                                                Click="OnDismissTypingSuggestionClick" />
+                                    </Grid>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
                         <Slider x:Name="PlayheadSlider"
                                 Minimum="0"
                                 Maximum="1"

@@ -824,6 +824,8 @@ public sealed partial class MainWindow : Window
 
             UpdateSessionLibraryStateAfterRefresh(entries);
             UpdateSessionLibrarySelectionUi(_selectedSessionEntry);
+            if (_selectedSessionEntry is not null)
+                await EnsureSelectedSessionThumbnailAsync(_selectedSessionEntry);
         }
         catch (Exception ex)
         {
@@ -858,23 +860,12 @@ public sealed partial class MainWindow : Window
         IReadOnlyList<SessionLibraryEntry> entries,
         string? preferredSelectionDir)
     {
-        string?[] candidates =
+        if (!string.IsNullOrWhiteSpace(preferredSelectionDir))
         {
-            preferredSelectionDir,
-            _selectedSessionEntry?.SessionDir,
-            _sessionLibraryUiState.LastSelectedSessionDir,
-            _lastOutputDir,
-        };
-
-        foreach (string? candidateDir in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(candidateDir))
-                continue;
-
-            SessionLibraryEntry? match = entries.FirstOrDefault(entry =>
-                string.Equals(entry.SessionDir, candidateDir, StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
-                return match;
+            SessionLibraryEntry? preferredMatch = entries.FirstOrDefault(entry =>
+                string.Equals(entry.SessionDir, preferredSelectionDir, StringComparison.OrdinalIgnoreCase));
+            if (preferredMatch is not null)
+                return preferredMatch;
         }
 
         return entries.FirstOrDefault(entry => entry.CanOpen) ?? entries.FirstOrDefault();

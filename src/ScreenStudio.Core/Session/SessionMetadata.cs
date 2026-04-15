@@ -26,6 +26,12 @@ public sealed class SessionMetadata
     /// <summary>True if keyboard events were captured during the session.</summary>
     public bool KeyboardEventsCaptured     { get; init; }
 
+    /// <summary>
+    /// True if keyboard telemetry includes full typing activity suitable for typing-burst analysis.
+    /// Older sessions deserialize this as false and should not surface 11A suggestions.
+    /// </summary>
+    public bool KeyboardTypingTelemetryCaptured { get; init; }
+
     /// <summary>True if webcam was captured during the session.</summary>
     public bool WebcamCaptured             { get; init; }
 

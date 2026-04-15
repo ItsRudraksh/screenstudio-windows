@@ -64,6 +64,30 @@ public sealed class SessionLoaderTests
         Assert.Null(loaded.InitialExportSettings);
     }
 
+    [Fact]
+    public void Load_DefaultsKeyboardTypingTelemetryCaptured_ToFalseForOlderSessions()
+    {
+        using var temp = new TemporarySessionDirectory();
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen.mp4"), Array.Empty<byte>());
+        File.WriteAllText(
+            Path.Combine(temp.Path, "session_metadata.json"),
+            """
+            {
+              "width": 1920,
+              "height": 1080,
+              "targetFps": 60,
+              "durationMs": 1000,
+              "totalFrames": 60,
+              "keyboardEventsCaptured": true
+            }
+            """);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.True(loaded.Metadata.KeyboardEventsCaptured);
+        Assert.False(loaded.Metadata.KeyboardTypingTelemetryCaptured);
+    }
+
     private static void WriteSessionSkeleton(string sessionDir)
     {
         File.WriteAllBytes(Path.Combine(sessionDir, "screen.mp4"), Array.Empty<byte>());

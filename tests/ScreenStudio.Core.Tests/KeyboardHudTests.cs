@@ -1,5 +1,6 @@
 using ScreenStudio.Core.Compositing;
 using ScreenStudio.Core.Editing;
+using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.PostProcessing;
 
@@ -148,5 +149,20 @@ public class KeyboardHudTests
             output);
 
         Assert.True(true);
+    }
+
+    [Fact]
+    public void GetActiveKeyboardHud_PlainTypingWithoutModifier_ReturnsNull()
+    {
+        var settings = HudSettings();
+        var events = new[]
+        {
+            new KeyboardEventData("A", 0x41, true, false, false, false, false, 1000),
+            new KeyboardEventData("A", 0x41, false, false, false, false, false, 1040),
+        };
+
+        string? hud = PreviewFrameRenderer.GetActiveKeyboardHud(events, 1100, settings);
+
+        Assert.Null(hud);
     }
 }

@@ -114,6 +114,11 @@ public sealed partial class ExportWindow : Window
     private string? _selectedSegmentVolumeRangeId;
     private string? _selectedReusablePresetId;
     private string? _sessionLoadError;
+    private IReadOnlyList<TypingBurstSuggestion> _typingBurstSuggestions = Array.Empty<TypingBurstSuggestion>();
+    private IReadOnlyList<TypingBurstSuggestionListItem> _visibleTypingBurstSuggestions = Array.Empty<TypingBurstSuggestionListItem>();
+    private readonly HashSet<TypingBurstSuggestionReviewKey> _dismissedTypingBurstSuggestionKeys = [];
+    private TypingBurstSuggestionReviewKey? _selectedTypingBurstSuggestionKey;
+    private bool _isTypingBurstSuggestionSelectionUpdating;
     private bool _isManualZoomTimelineDragging;
     private string? _manualZoomTimelineDragRegionId;
     private ManualZoomTimelineDragMode _manualZoomTimelineDragMode;
@@ -164,6 +169,22 @@ public sealed partial class ExportWindow : Window
     private readonly record struct CursorVisibilityTimelineInteraction(string RangeId, CursorVisibilityTimelineDragMode Mode);
     private readonly record struct SegmentVolumeTimelineInteraction(string RangeId, SegmentVolumeTimelineDragMode Mode);
     private readonly record struct ManualZoomPreviewLayout(double OffsetX, double OffsetY, double Width, double Height);
+
+    private sealed class TypingBurstSuggestionListItem
+    {
+        public TypingBurstSuggestionListItem(TypingBurstSuggestion suggestion)
+        {
+            Suggestion = suggestion;
+            ReviewKey = TypingBurstSuggestionReviewOperations.CreateReviewKey(suggestion);
+        }
+
+        public TypingBurstSuggestion Suggestion { get; }
+
+        public TypingBurstSuggestionReviewKey ReviewKey { get; }
+
+        public string Summary
+            => $"{Suggestion.EditedStartMs / 1000.0:F2}s-{Suggestion.EditedEndMs / 1000.0:F2}s | {Suggestion.SuggestedSpeedFactor:F1}x | {Suggestion.KeyCount} keys";
+    }
 
     public ExportWindow(string sessionDir)
     {
@@ -1183,7 +1204,10 @@ public sealed partial class ExportWindow : Window
         => await ApplyTimelineEditAsync(doc => doc.ApplySpeed(GetSelectionStartMs(), GetSelectionEndMs(), 2.0));
 
     private async void OnResetEditsClick(object sender, RoutedEventArgs e)
-        => await ApplyTimelineEditAsync(doc => doc.Reset());
+    {
+        ClearTypingBurstDismissedState();
+        await ApplyTimelineEditAsync(doc => doc.Reset());
+    }
 
     private async void OnSaveReusablePresetClick(object sender, RoutedEventArgs e)
     {
@@ -1874,10 +1898,351 @@ public sealed partial class ExportWindow : Window
             _timelineUiUpdating = false;
         }
 
+        RefreshTypingBurstSuggestionUi();
         RefreshManualZoomUi();
         RefreshWebcamLayoutUi();
         RefreshCursorVisibilityUi();
         RefreshSegmentVolumeUi();
+    }
+
+    private void RefreshTypingBurstSuggestionUi()
+    {
+        if (_sessionData is null)
+            return;
+
+        if (!_sessionData.Metadata.KeyboardTypingTelemetryCaptured)
+        {
+            _typingBurstSuggestions = Array.Empty<TypingBurstSuggestion>();
+            _visibleTypingBurstSuggestions = Array.Empty<TypingBurstSuggestionListItem>();
+            _selectedTypingBurstSuggestionKey = null;
+            TypingBurstSuggestionList.ItemsSource = null;
+            TypingBurstSuggestionList.Visibility = Visibility.Collapsed;
+            TypingBurstSuggestionSelectionPanel.Visibility = Visibility.Collapsed;
+            TypingBurstSuggestionSummaryText.Text = "Typing burst suggestions are unavailable for recordings captured before Phase 11A telemetry.";
+            TypingBurstSuggestionSelectedTitleText.Text = "Selected suggestion";
+            TypingBurstSuggestionDetailText.Text = string.Empty;
+            JumpToTypingSuggestionButton.IsEnabled = false;
+            ApplyTypingSuggestionButton.IsEnabled = false;
+            DismissTypingSuggestionButton.IsEnabled = false;
+            return;
+        }
+
+        _typingBurstSuggestions = TypingBurstSuggestionEngine.Detect(
+            _sessionData.KeyboardEvents,
+            _sessionData.ClickEvents,
+            _sessionData.TimelineEdits,
+            _sessionData.Metadata);
+
+        TypingBurstSuggestionReviewKey? previousSelectionKey = _selectedTypingBurstSuggestionKey;
+        bool previousSelectionMissing = previousSelectionKey.HasValue
+            && _typingBurstSuggestions.All(suggestion =>
+                TypingBurstSuggestionReviewOperations.CreateReviewKey(suggestion) != previousSelectionKey.Value);
+
+        _visibleTypingBurstSuggestions = _typingBurstSuggestions
+            .Select(static suggestion => new TypingBurstSuggestionListItem(suggestion))
+            .Where(item => !_dismissedTypingBurstSuggestionKeys.Contains(item.ReviewKey))
+            .ToArray();
+
+        if (_typingBurstSuggestions.Count == 0)
+        {
+            TypingBurstSuggestionSummaryText.Text = "No suggested speed-up regions were found from recorded keyboard activity.";
+            _selectedTypingBurstSuggestionKey = null;
+            _visibleTypingBurstSuggestions = Array.Empty<TypingBurstSuggestionListItem>();
+            _isTypingBurstSuggestionSelectionUpdating = true;
+            try
+            {
+                TypingBurstSuggestionList.ItemsSource = null;
+                TypingBurstSuggestionList.SelectedItem = null;
+            }
+            finally
+            {
+                _isTypingBurstSuggestionSelectionUpdating = false;
+            }
+
+            TypingBurstSuggestionList.Visibility = Visibility.Collapsed;
+            TypingBurstSuggestionSelectionPanel.Visibility = Visibility.Collapsed;
+            TypingBurstSuggestionSelectedTitleText.Text = "Selected suggestion";
+            TypingBurstSuggestionDetailText.Text = string.Empty;
+            JumpToTypingSuggestionButton.IsEnabled = false;
+            ApplyTypingSuggestionButton.IsEnabled = false;
+            DismissTypingSuggestionButton.IsEnabled = false;
+            return;
+        }
+
+        if (_visibleTypingBurstSuggestions.Count == 0)
+        {
+            TypingBurstSuggestionSummaryText.Text = "No remaining suggestions in this review session.";
+            _selectedTypingBurstSuggestionKey = null;
+            _isTypingBurstSuggestionSelectionUpdating = true;
+            try
+            {
+                TypingBurstSuggestionList.ItemsSource = null;
+                TypingBurstSuggestionList.SelectedItem = null;
+            }
+            finally
+            {
+                _isTypingBurstSuggestionSelectionUpdating = false;
+            }
+
+            TypingBurstSuggestionList.Visibility = Visibility.Collapsed;
+            TypingBurstSuggestionSelectionPanel.Visibility = Visibility.Collapsed;
+            TypingBurstSuggestionSelectedTitleText.Text = "Selected suggestion";
+            TypingBurstSuggestionDetailText.Text = string.Empty;
+            JumpToTypingSuggestionButton.IsEnabled = false;
+            ApplyTypingSuggestionButton.IsEnabled = false;
+            DismissTypingSuggestionButton.IsEnabled = false;
+            return;
+        }
+
+        string summaryText = $"{_visibleTypingBurstSuggestions.Count} typing suggestion(s) ready for review.";
+        if (_visibleTypingBurstSuggestions.Count != _typingBurstSuggestions.Count)
+        {
+            int dismissedCount = _typingBurstSuggestions.Count - _visibleTypingBurstSuggestions.Count;
+            summaryText += $" {dismissedCount} dismissed in this export session.";
+        }
+
+        if (previousSelectionMissing)
+        {
+            summaryText += " Suggestion changed after timeline edits; review list refreshed.";
+        }
+
+        TypingBurstSuggestionSummaryText.Text = summaryText;
+        TypingBurstSuggestionList.Visibility = Visibility.Visible;
+
+        TypingBurstSuggestionListItem selectedItem = ResolveTypingBurstSuggestionSelection(previousSelectionKey);
+        _selectedTypingBurstSuggestionKey = selectedItem.ReviewKey;
+
+        _isTypingBurstSuggestionSelectionUpdating = true;
+        try
+        {
+            TypingBurstSuggestionList.ItemsSource = _visibleTypingBurstSuggestions;
+            TypingBurstSuggestionList.SelectedItem = selectedItem;
+        }
+        finally
+        {
+            _isTypingBurstSuggestionSelectionUpdating = false;
+        }
+
+        UpdateTypingBurstSuggestionSelectionUi(selectedItem);
+    }
+
+    private TypingBurstSuggestionListItem ResolveTypingBurstSuggestionSelection(TypingBurstSuggestionReviewKey? preferredKey)
+    {
+        if (preferredKey.HasValue)
+        {
+            TypingBurstSuggestionListItem? preservedSelection = _visibleTypingBurstSuggestions
+                .FirstOrDefault(item => item.ReviewKey == preferredKey.Value);
+            if (preservedSelection is not null)
+            {
+                return preservedSelection;
+            }
+        }
+
+        return _visibleTypingBurstSuggestions[0];
+    }
+
+    private void ClearTypingBurstDismissedState()
+    {
+        _dismissedTypingBurstSuggestionKeys.Clear();
+        _selectedTypingBurstSuggestionKey = null;
+    }
+
+    private TypingBurstSuggestionListItem? TryGetSelectedTypingBurstSuggestionItem()
+    {
+        if (TypingBurstSuggestionList.SelectedItem is TypingBurstSuggestionListItem selectedItem)
+            return selectedItem;
+
+        if (_selectedTypingBurstSuggestionKey.HasValue)
+        {
+            return _visibleTypingBurstSuggestions
+                .FirstOrDefault(item => item.ReviewKey == _selectedTypingBurstSuggestionKey.Value);
+        }
+
+        return null;
+    }
+
+    private bool TryResolveTypingBurstSuggestion(
+        TypingBurstSuggestionListItem item,
+        out TypingBurstSuggestionResolution resolution)
+    {
+        if (_sessionData is null)
+        {
+            resolution = default;
+            return false;
+        }
+
+        resolution = TypingBurstSuggestionReviewOperations.Resolve(item.Suggestion, _sessionData.TimelineEdits);
+        return true;
+    }
+
+    private TypingBurstSuggestionReviewKey? GetAdjacentTypingBurstSuggestionKey(TypingBurstSuggestionReviewKey currentKey)
+    {
+        if (_visibleTypingBurstSuggestions.Count == 0)
+            return null;
+
+        int currentIndex = -1;
+        for (int i = 0; i < _visibleTypingBurstSuggestions.Count; i++)
+        {
+            if (_visibleTypingBurstSuggestions[i].ReviewKey == currentKey)
+            {
+                currentIndex = i;
+                break;
+            }
+        }
+
+        if (currentIndex < 0)
+            return null;
+
+        if (currentIndex + 1 < _visibleTypingBurstSuggestions.Count)
+            return _visibleTypingBurstSuggestions[currentIndex + 1].ReviewKey;
+
+        if (currentIndex - 1 >= 0)
+            return _visibleTypingBurstSuggestions[currentIndex - 1].ReviewKey;
+
+        return null;
+    }
+
+    private void UpdateTypingBurstSuggestionSelectionUi(TypingBurstSuggestionListItem? selectedItem)
+    {
+        if (selectedItem is null)
+        {
+            _selectedTypingBurstSuggestionKey = null;
+            TypingBurstSuggestionSelectionPanel.Visibility = Visibility.Collapsed;
+            TypingBurstSuggestionSelectedTitleText.Text = "Selected suggestion";
+            TypingBurstSuggestionDetailText.Text = string.Empty;
+            JumpToTypingSuggestionButton.IsEnabled = false;
+            ApplyTypingSuggestionButton.IsEnabled = false;
+            DismissTypingSuggestionButton.IsEnabled = false;
+            return;
+        }
+
+        _selectedTypingBurstSuggestionKey = selectedItem.ReviewKey;
+        TypingBurstSuggestionSelectionPanel.Visibility = Visibility.Visible;
+        TypingBurstSuggestionSelectedTitleText.Text =
+            $"Selected suggestion: {selectedItem.Suggestion.EditedStartMs / 1000.0:F2}s-{selectedItem.Suggestion.EditedEndMs / 1000.0:F2}s";
+
+        if (!TryResolveTypingBurstSuggestion(selectedItem, out TypingBurstSuggestionResolution resolution))
+        {
+            TypingBurstSuggestionDetailText.Text = "Suggestion review is unavailable because the session is no longer loaded.";
+            JumpToTypingSuggestionButton.IsEnabled = false;
+            ApplyTypingSuggestionButton.IsEnabled = false;
+            DismissTypingSuggestionButton.IsEnabled = false;
+            return;
+        }
+
+        string durationLine = resolution.IsApplicable && resolution.EditedStartMs.HasValue && resolution.EditedEndMs.HasValue
+            ? $"Edited range: {resolution.EditedStartMs.Value / 1000.0:F2}s-{resolution.EditedEndMs.Value / 1000.0:F2}s ({(resolution.EditedEndMs.Value - resolution.EditedStartMs.Value) / 1000.0:F2}s)"
+            : $"Source range: {selectedItem.Suggestion.SourceStartMs / 1000.0:F2}s-{selectedItem.Suggestion.SourceEndMs / 1000.0:F2}s ({selectedItem.Suggestion.SourceDurationMs / 1000.0:F2}s)";
+
+        string stateLine = resolution.Applicability switch
+        {
+            TypingBurstSuggestionApplicability.Applicable => "State: ready to apply",
+            TypingBurstSuggestionApplicability.MissingFromTimeline => "State: stale after timeline edits (source span is no longer fully present)",
+            TypingBurstSuggestionApplicability.SplitByTimelineEdit => "State: stale after timeline edits (source span is split across segments)",
+            TypingBurstSuggestionApplicability.AlreadySpeedAdjusted => "State: stale after timeline edits (region already has a speed change)",
+            _ => "State: unavailable",
+        };
+
+        TypingBurstSuggestionDetailText.Text = string.Join(
+            Environment.NewLine,
+            durationLine,
+            $"Suggested speed: {selectedItem.Suggestion.SuggestedSpeedFactor:F1}x",
+            $"Key count: {selectedItem.Suggestion.KeyCount}",
+            $"Key density: {selectedItem.Suggestion.KeysPerSecond:F1} keys/s",
+            stateLine);
+
+        JumpToTypingSuggestionButton.IsEnabled = resolution.IsApplicable;
+        ApplyTypingSuggestionButton.IsEnabled = resolution.IsApplicable;
+        DismissTypingSuggestionButton.IsEnabled = true;
+    }
+
+    private void ApplyTypingBurstSuggestionResolutionToTimelineControls(TypingBurstSuggestionResolution resolution)
+    {
+        if (!resolution.IsApplicable || !resolution.EditedStartMs.HasValue || !resolution.EditedEndMs.HasValue)
+            return;
+
+        double durationSeconds = GetEditedDurationSeconds();
+        double startSeconds = resolution.EditedStartMs.Value / 1000.0;
+        double endSeconds = resolution.EditedEndMs.Value / 1000.0;
+
+        _timelineUiUpdating = true;
+        try
+        {
+            PlayheadSlider.Value = ClampSeconds(startSeconds, PlayheadSlider.Maximum);
+            PlayheadValueText.Text = $"Playhead: {PlayheadSlider.Value:F2}s";
+            SelectionStartBox.Value = ClampSeconds(startSeconds, durationSeconds);
+            SelectionEndBox.Value = ClampSeconds(endSeconds, durationSeconds);
+        }
+        finally
+        {
+            _timelineUiUpdating = false;
+        }
+    }
+
+    private void OnTypingBurstSuggestionSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isTypingBurstSuggestionSelectionUpdating)
+            return;
+
+        TypingBurstSuggestionListItem? selectedItem = TypingBurstSuggestionList.SelectedItem as TypingBurstSuggestionListItem;
+        _selectedTypingBurstSuggestionKey = selectedItem?.ReviewKey;
+        UpdateTypingBurstSuggestionSelectionUi(selectedItem);
+    }
+
+    private void OnJumpToTypingSuggestionClick(object sender, RoutedEventArgs e)
+    {
+        TypingBurstSuggestionListItem? selectedItem = TryGetSelectedTypingBurstSuggestionItem();
+        if (selectedItem is null || !TryResolveTypingBurstSuggestion(selectedItem, out TypingBurstSuggestionResolution resolution))
+            return;
+
+        if (!resolution.IsApplicable || !resolution.EditedStartMs.HasValue)
+        {
+            RefreshTypingBurstSuggestionUi();
+            ExportStatusText.Text = "Suggestion changed after timeline edits; review list refreshed.";
+            return;
+        }
+
+        PrepareForManualPreview(resolution.EditedStartMs.Value);
+        ApplyTypingBurstSuggestionResolutionToTimelineControls(resolution);
+        RequestStillPreview(resolution.EditedStartMs.Value);
+    }
+
+    private async void OnApplyTypingSuggestionClick(object sender, RoutedEventArgs e)
+    {
+        TypingBurstSuggestionListItem? selectedItem = TryGetSelectedTypingBurstSuggestionItem();
+        if (selectedItem is null || !TryResolveTypingBurstSuggestion(selectedItem, out TypingBurstSuggestionResolution resolution))
+            return;
+
+        if (!resolution.IsApplicable || !resolution.EditedStartMs.HasValue || !resolution.EditedEndMs.HasValue)
+        {
+            RefreshTypingBurstSuggestionUi();
+            ExportStatusText.Text = "Suggestion changed after timeline edits; review list refreshed.";
+            return;
+        }
+
+        _selectedTypingBurstSuggestionKey = GetAdjacentTypingBurstSuggestionKey(selectedItem.ReviewKey);
+        await ApplyTimelineEditAsync(doc => doc.ApplySpeed(
+            resolution.EditedStartMs.Value,
+            resolution.EditedEndMs.Value,
+            selectedItem.Suggestion.SuggestedSpeedFactor));
+
+        if (_sessionData is not null)
+        {
+            ExportStatusText.Text =
+                $"Applied typing suggestion at {resolution.EditedStartMs.Value / 1000.0:F2}s-{resolution.EditedEndMs.Value / 1000.0:F2}s.";
+        }
+    }
+
+    private void OnDismissTypingSuggestionClick(object sender, RoutedEventArgs e)
+    {
+        TypingBurstSuggestionListItem? selectedItem = TryGetSelectedTypingBurstSuggestionItem();
+        if (selectedItem is null)
+            return;
+
+        _dismissedTypingBurstSuggestionKeys.Add(selectedItem.ReviewKey);
+        _selectedTypingBurstSuggestionKey = GetAdjacentTypingBurstSuggestionKey(selectedItem.ReviewKey);
+        RefreshTypingBurstSuggestionUi();
+        ExportStatusText.Text = "Typing suggestion dismissed for this review session.";
     }
 
     private void OnPreviewPlaybackTick(object? sender, object e)

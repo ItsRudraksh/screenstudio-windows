@@ -253,6 +253,7 @@ public sealed class RecordingSession : IDisposable
                 SystemAudioCaptured          = _systemAudioCaptured,
                 MicAudioCaptured             = _micAudioCaptured,
                 KeyboardEventsCaptured       = true,
+                KeyboardTypingTelemetryCaptured = true,
                 WebcamCaptured               = _webcam != null,
                 WebcamWidth                  = _webcam?.Width  ?? 0,
                 WebcamHeight                 = _webcam?.Height ?? 0,

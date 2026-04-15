@@ -7,9 +7,9 @@ using ScreenStudio.Core.Interop;
 namespace ScreenStudio.Core.Cursor;
 
 /// <summary>
-/// Captures keyboard shortcut events using a WH_KEYBOARD_LL low-level hook.
-/// Only records events where at least one modifier (Ctrl/Shift/Alt/Win) is active,
-/// or where the key itself is a modifier (to capture modifier-only combos).
+/// Captures keyboard events using a WH_KEYBOARD_LL low-level hook.
+/// Full key telemetry is recorded so post-processing features can analyze typing density.
+/// Existing HUD behavior stays unchanged because preview/export code still filters to shortcut-style combos.
 /// Mirrors ClickTracker: dedicated thread, own message pump, independently stoppable.
 /// </summary>
 public sealed class KeyboardTracker : IDisposable
@@ -90,23 +90,17 @@ public sealed class KeyboardTracker : IDisposable
                                   or 0xA2 or 0xA3               // VK_LCONTROL, VK_RCONTROL
                                   or 0xA4 or 0xA5;              // VK_LMENU, VK_RMENU
 
-                bool hasModifier = ctrl || shift || alt || win;
+                string label = ResolveKeyLabel(vk, kbData.scanCode, kbData.flags);
 
-                // Only record if at least one modifier is active OR the key IS a modifier
-                if (hasModifier || isModifierKey)
-                {
-                    string label = ResolveKeyLabel(vk, kbData.scanCode, kbData.flags);
-
-                    _events.Add(new KeyboardEvent(
-                        KeyLabel:       label,
-                        VkCode:         vk,
-                        IsDown:         isKeyDown,
-                        Ctrl:           ctrl,
-                        Shift:          shift,
-                        Alt:            alt,
-                        Win:            win,
-                        TimestampTicks: _clock.ElapsedTicks));
-                }
+                _events.Add(new KeyboardEvent(
+                    KeyLabel:       label,
+                    VkCode:         vk,
+                    IsDown:         isKeyDown,
+                    Ctrl:           ctrl,
+                    Shift:          shift,
+                    Alt:            alt,
+                    Win:            win,
+                    TimestampTicks: _clock.ElapsedTicks));
             }
         }
 
