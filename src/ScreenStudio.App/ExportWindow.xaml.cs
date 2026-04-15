@@ -3890,6 +3890,20 @@ public sealed partial class ExportWindow : Window
             : $"Crop viewport: {MathF.Round(rect.Left)},{MathF.Round(rect.Top)} - {MathF.Round(rect.Right)},{MathF.Round(rect.Bottom)} ({MathF.Round(rect.Width)} x {MathF.Round(rect.Height)}px)";
     }
 
+    private void UpdateRecordedAreaPresetNote()
+    {
+        if (_sessionData?.RecordingRegion is null)
+        {
+            RecordedAreaPresetText.Text = string.Empty;
+            RecordedAreaPresetText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        RecordedAreaPresetText.Text =
+            $"Recorded-area preset: {_sessionData.RecordingRegion.Left},{_sessionData.RecordingRegion.Top} - {_sessionData.RecordingRegion.Right},{_sessionData.RecordingRegion.Bottom} ({_sessionData.RecordingRegion.Width} x {_sessionData.RecordingRegion.Height}px). Clear Crop to show the full recorded display.";
+        RecordedAreaPresetText.Visibility = Visibility.Visible;
+    }
+
     private void UpdateCropOverlay()
     {
         if (!IsCropPreviewEditModeActive() || PreviewImage.Visibility != Visibility.Visible)
@@ -4251,6 +4265,7 @@ public sealed partial class ExportWindow : Window
             || ClickSoundsToggle.IsOn);
 
         UpdateCropPixelReadout();
+        UpdateRecordedAreaPresetNote();
         UpdateCropOverlay();
         UpdateOutputSummary();
         UpdateReusablePresetUiState();

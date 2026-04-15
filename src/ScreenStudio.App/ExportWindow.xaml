@@ -658,6 +658,12 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        TextWrapping="WrapWholeWords"
                                        FontSize="12" />
+                            <TextBlock x:Name="RecordedAreaPresetText"
+                                       Text=""
+                                       Visibility="Collapsed"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="WrapWholeWords"
+                                       FontSize="12" />
                         </StackPanel>
                     </StackPanel>
 

@@ -12,11 +12,13 @@ public sealed class SessionProjectSettingsDocument
         WriteIndented = true,
     };
 
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
 
     public ExportSettings InitialExportSettings { get; init; } = new();
+
+    public RecordingRegionContract? RecordingRegion { get; init; }
 
     public static string GetPath(string sessionDir) => Path.Combine(sessionDir, SessionStoragePaths.InitialExportSettingsFileName);
 
@@ -57,6 +59,16 @@ public sealed class SessionProjectSettingsDocument
         {
             SchemaVersion = document.SchemaVersion,
             InitialExportSettings = document.InitialExportSettings.Clone(),
+            RecordingRegion = ValidateRecordingRegion(document.RecordingRegion),
         };
+    }
+
+    private static RecordingRegionContract? ValidateRecordingRegion(RecordingRegionContract? region)
+    {
+        if (region is null)
+            return null;
+
+        region.Validate();
+        return region.Clone();
     }
 }

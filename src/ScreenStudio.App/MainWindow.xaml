@@ -114,6 +114,41 @@
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                FontSize="12" />
 
+                    <Border Padding="12"
+                            CornerRadius="6"
+                            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Partial Area"
+                                       FontWeight="SemiBold" />
+
+                            <StackPanel Orientation="Horizontal"
+                                        Spacing="12"
+                                        VerticalAlignment="Center">
+                                <ToggleSwitch x:Name="PartialRecordingAreaToggle"
+                                              Header="Record selected area"
+                                              Toggled="OnPartialRecordingAreaToggled" />
+
+                                <Button x:Name="SelectRecordingAreaButton"
+                                        Content="Select Area"
+                                        IsEnabled="False"
+                                        Click="OnSelectRecordingAreaClick" />
+
+                                <Button x:Name="ClearRecordingAreaButton"
+                                        Content="Clear"
+                                        IsEnabled="False"
+                                        Click="OnClearRecordingAreaClick" />
+                            </StackPanel>
+
+                            <TextBlock x:Name="PartialRecordingAreaStatusText"
+                                       Text="Recording captures the full selected display."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12"
+                                       TextWrapping="WrapWholeWords" />
+                        </StackPanel>
+                    </Border>
+
                     <TextBlock x:Name="ProjectSettingsStatusText"
                                Text=""
                                Visibility="Collapsed"
@@ -166,7 +201,8 @@
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1">
-                <Grid>
+                <Grid x:Name="PreviewSurfaceGrid"
+                      SizeChanged="OnPreviewSurfaceSizeChanged">
                     <!-- Placeholder when no source selected -->
                     <TextBlock x:Name="PreviewPlaceholder"
                                Text="Select a capture target to begin"
@@ -178,6 +214,23 @@
                     <Image x:Name="PreviewImage"
                            Stretch="Uniform"
                            Visibility="Collapsed" />
+
+                    <Canvas x:Name="RecordingRegionOverlayCanvas"
+                            Background="Transparent"
+                            Visibility="Collapsed"
+                            PointerPressed="OnRecordingRegionOverlayPointerPressed"
+                            PointerMoved="OnRecordingRegionOverlayPointerMoved"
+                            PointerReleased="OnRecordingRegionOverlayPointerReleased"
+                            PointerCaptureLost="OnRecordingRegionOverlayPointerCaptureLost">
+                        <Border x:Name="RecordingRegionOverlayBorder"
+                                Width="0"
+                                Height="0"
+                                Visibility="Collapsed"
+                                BorderThickness="2"
+                                CornerRadius="6"
+                                BorderBrush="#FFF97316"
+                                Background="#22F97316" />
+                    </Canvas>
                 </Grid>
             </Border>
 

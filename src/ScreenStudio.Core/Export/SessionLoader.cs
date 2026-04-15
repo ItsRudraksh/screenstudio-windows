@@ -16,6 +16,7 @@ public sealed class RecordingSessionData
     public required string? WebcamVideoPath { get; init; }
     public required SessionMetadata Metadata { get; init; }
     public required ExportSettings? InitialExportSettings { get; init; }
+    public required RecordingRegionContract? RecordingRegion { get; init; }
     public required TimelineEditDocument TimelineEdits { get; set; }
     public required ManualZoomDocument ManualZoom { get; set; }
     public required WebcamLayoutDocument WebcamLayout { get; set; }
@@ -71,7 +72,7 @@ public static class SessionLoader
         string? systemAudioPath = TryGetFile(sessionDir, "system_audio.wav");
         string? micAudioPath    = TryGetFile(sessionDir, "mic_audio.wav");
         string? webcamVideoPath = TryGetFile(sessionDir, "webcam.mp4");
-        ExportSettings? initialExportSettings = TryLoadInitialExportSettings(sessionDir);
+        SessionProjectSettingsDocument? projectSettings = TryLoadSessionProjectSettings(sessionDir);
         TimelineEditDocument timelineEdits = TimelineEditDocument.LoadOrDefault(sessionDir, metadata.DurationMs);
         double editedDurationMs = TimelineValidator.Compile(timelineEdits).EditedDurationMs;
         ManualZoomDocument manualZoom = ManualZoomDocument.LoadOrDefault(sessionDir, metadata.DurationMs, editedDurationMs);
@@ -96,7 +97,8 @@ public static class SessionLoader
             MicAudioPath    = micAudioPath,
             WebcamVideoPath = webcamVideoPath,
             Metadata        = metadata,
-            InitialExportSettings = initialExportSettings,
+            InitialExportSettings = projectSettings?.InitialExportSettings.Clone(),
+            RecordingRegion = projectSettings?.RecordingRegion?.Clone(),
             TimelineEdits = timelineEdits,
             ManualZoom = manualZoom,
             WebcamLayout = webcamLayout,
@@ -114,7 +116,7 @@ public static class SessionLoader
         return File.Exists(path) ? path : null;
     }
 
-    private static ExportSettings? TryLoadInitialExportSettings(string sessionDir)
+    private static SessionProjectSettingsDocument? TryLoadSessionProjectSettings(string sessionDir)
     {
         string path = SessionProjectSettingsDocument.GetPath(sessionDir);
         if (!File.Exists(path))
@@ -122,7 +124,7 @@ public static class SessionLoader
 
         try
         {
-            return SessionProjectSettingsDocument.Load(path).InitialExportSettings.Clone();
+            return SessionProjectSettingsDocument.Load(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
         {

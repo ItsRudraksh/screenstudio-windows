@@ -29,6 +29,63 @@ public sealed class SessionProjectSettingsDocumentTests
     }
 
     [Fact]
+    public void SaveAndLoad_RoundTripsRecordingRegion()
+    {
+        using var temp = new TemporarySessionDirectory();
+        var document = new SessionProjectSettingsDocument
+        {
+            InitialExportSettings = CreateSettings(),
+            RecordingRegion = new RecordingRegionContract
+            {
+                SourceDisplayName = "Display 1",
+                SourceWidth = 2560,
+                SourceHeight = 1440,
+                Left = 320,
+                Top = 180,
+                Width = 1280,
+                Height = 720,
+            },
+        };
+
+        document.Save(temp.Path);
+
+        var loaded = SessionProjectSettingsDocument.Load(SessionProjectSettingsDocument.GetPath(temp.Path));
+
+        Assert.NotNull(loaded.RecordingRegion);
+        Assert.Equal("Display 1", loaded.RecordingRegion!.SourceDisplayName);
+        Assert.Equal(2560, loaded.RecordingRegion.SourceWidth);
+        Assert.Equal(1440, loaded.RecordingRegion.SourceHeight);
+        Assert.Equal(320, loaded.RecordingRegion.Left);
+        Assert.Equal(180, loaded.RecordingRegion.Top);
+        Assert.Equal(1280, loaded.RecordingRegion.Width);
+        Assert.Equal(720, loaded.RecordingRegion.Height);
+    }
+
+    [Fact]
+    public void Load_AllowsSchemaVersionOneWithoutRecordingRegion()
+    {
+        using var temp = new TemporarySessionDirectory();
+        string path = SessionProjectSettingsDocument.GetPath(temp.Path);
+        File.WriteAllText(path, """
+        {
+          "schemaVersion": 1,
+          "initialExportSettings": {
+            "outputWidth": 1280,
+            "outputHeight": 720,
+            "outputBitrateMbps": 16
+          }
+        }
+        """);
+
+        var loaded = SessionProjectSettingsDocument.Load(path);
+
+        Assert.Null(loaded.RecordingRegion);
+        Assert.Equal(1280, loaded.InitialExportSettings.OutputWidth);
+        Assert.Equal(720, loaded.InitialExportSettings.OutputHeight);
+        Assert.Equal(16, loaded.InitialExportSettings.OutputBitrateMbps);
+    }
+
+    [Fact]
     public void Load_RejectsUnsupportedSchemaVersion()
     {
         using var temp = new TemporarySessionDirectory();

@@ -7,6 +7,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using ScreenStudio.App.Hotkeys;
 using ScreenStudio.App.Interop;
@@ -17,6 +18,7 @@ using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.Presets;
 using ScreenStudio.Core.Session;
+using Windows.Foundation;
 using Windows.Graphics.Capture;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
@@ -50,6 +52,8 @@ public sealed partial class MainWindow : Window
         Tray,
     }
 
+    private readonly record struct PreviewSurfaceLayout(double OffsetX, double OffsetY, double Width, double Height);
+
     private RecordingSession? _session;
     private DispatcherTimer? _statusTimer;
     private string _lastOutputDir = string.Empty;
@@ -69,9 +73,15 @@ public sealed partial class MainWindow : Window
     private bool _isStartingRecording;
     private bool _isStoppingRecording;
     private bool _hasRecordingFault;
+    private bool _isRecordingRegionSelectionArmed;
+    private bool _isRecordingRegionDragging;
     private SessionLibraryEntry? _selectedSessionEntry;
     private string? _recordingStatusOverride;
     private string? _quickAccessStatusOverride;
+    private OutputRectF? _selectedRecordingRegionRect;
+    private OutputRectF? _recordingRegionPreviewRect;
+    private RecordingRegionContract? _recordingRegionContract;
+    private Point _recordingRegionDragStartPoint;
     private GlobalHotkeySettings _globalHotkeySettings = GlobalHotkeySettings.CreateDefault();
     private SessionLibraryUiState _sessionLibraryUiState = new();
     private readonly ObservableCollection<SessionLibraryEntry> _sessionLibraryEntries = new();
@@ -139,11 +149,13 @@ public sealed partial class MainWindow : Window
             if (item is null) return;   // user cancelled
 
             _selectedCaptureItem = item;
+            ValidateRecordingRegionForSelectedTarget(showStatus: true);
             await InitializeRecordingSessionAsync(item);
 
             _hasRecordingFault = false;
             _recordingStatusOverride = null;
             RefreshProjectSettingsSummary();
+            RefreshRecordingRegionUi();
             RefreshPrimaryActionStates();
             RefreshWindowStatePresentation();
 
@@ -420,6 +432,21 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (PartialRecordingAreaToggle.IsOn)
+        {
+            ValidateRecordingRegionForSelectedTarget(showStatus: true);
+            if (_recordingRegionContract is null || !_selectedRecordingRegionRect.HasValue)
+            {
+                _recordingStatusOverride = "Choose a partial recording area before starting recording.";
+                if (trigger is RecordingTrigger.GlobalHotkey or RecordingTrigger.Tray)
+                    RestoreAndActivateWindow();
+
+                RefreshPrimaryActionStates();
+                RefreshWindowStatePresentation();
+                return;
+            }
+        }
+
         _isStartingRecording = true;
         _hasRecordingFault = false;
         _recordingStatusOverride = null;
@@ -440,7 +467,9 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            await _session.StartRecordingAsync(_preRecordingSettings.Clone());
+            ExportSettings recordingSettings = BuildRecordingStartSettings();
+            RecordingRegionContract? recordingRegion = BuildRecordingRegionForSessionStart();
+            await _session.StartRecordingAsync(recordingSettings, recordingRegion);
             EnsureStatusTimerRunning();
 
             if (GetSelectedCameraId() is not null)
@@ -516,6 +545,7 @@ public sealed partial class MainWindow : Window
         LoadPreRecordingPresets();
         SyncProjectSettingsControlsFromState();
         RefreshProjectSettingsSummary();
+        RefreshRecordingRegionUi();
         _projectSettingsReady = true;
     }
 
@@ -700,6 +730,9 @@ public sealed partial class MainWindow : Window
         };
 
         string formatLabel = _preRecordingSettings.OutputFormat == ExportFormat.Gif ? "GIF" : "MP4";
+        string partialAreaSuffix = PartialRecordingAreaToggle.IsOn && _recordingRegionContract is not null
+            ? " · Partial area"
+            : string.Empty;
 
         if (_selectedCaptureItem is not null)
         {
@@ -710,7 +743,7 @@ public sealed partial class MainWindow : Window
                 sourceHeight: _selectedCaptureItem.Size.Height);
 
             ProjectSettingsSummaryText.Text =
-                $"{presetLabel} · {layoutLabel} · {plan.OutputWidth} x {plan.OutputHeight} · {formatLabel} · {plan.RenderFps} fps · {_preRecordingSettings.OutputBitrateMbps} Mbps";
+                $"{presetLabel} · {layoutLabel} · {plan.OutputWidth} x {plan.OutputHeight} · {formatLabel} · {plan.RenderFps} fps · {_preRecordingSettings.OutputBitrateMbps} Mbps{partialAreaSuffix}";
             return;
         }
 
@@ -725,7 +758,7 @@ public sealed partial class MainWindow : Window
                 : "Source fps";
 
         ProjectSettingsSummaryText.Text =
-            $"{presetLabel} · {layoutLabel} · {outputSize} · {formatLabel} · {fpsLabel} · {_preRecordingSettings.OutputBitrateMbps} Mbps";
+            $"{presetLabel} · {layoutLabel} · {outputSize} · {formatLabel} · {fpsLabel} · {_preRecordingSettings.OutputBitrateMbps} Mbps{partialAreaSuffix}";
     }
 
     private void SetProjectSettingsStatus(string? status)
@@ -739,6 +772,378 @@ public sealed partial class MainWindow : Window
 
         ProjectSettingsStatusText.Text = status;
         ProjectSettingsStatusText.Visibility = Visibility.Visible;
+    }
+
+    private void OnPartialRecordingAreaToggled(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingProjectSettingsUi)
+            return;
+
+        if (!PartialRecordingAreaToggle.IsOn)
+        {
+            ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
+            RefreshRecordingRegionUi();
+            return;
+        }
+
+        ValidateRecordingRegionForSelectedTarget(showStatus: false);
+        RefreshRecordingRegionUi();
+    }
+
+    private void OnSelectRecordingAreaClick(object sender, RoutedEventArgs e)
+    {
+        if (!PartialRecordingAreaToggle.IsOn)
+            return;
+
+        if (_selectedCaptureItem is null)
+        {
+            SetProjectSettingsStatus("Pick a capture target before selecting a partial area.");
+            RefreshRecordingRegionUi();
+            return;
+        }
+
+        _isRecordingRegionSelectionArmed = true;
+        _isRecordingRegionDragging = false;
+        _recordingRegionPreviewRect = null;
+        RefreshRecordingRegionUi();
+    }
+
+    private void OnClearRecordingAreaClick(object sender, RoutedEventArgs e)
+    {
+        ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
+        RefreshRecordingRegionUi();
+    }
+
+    private void RefreshRecordingRegionUi()
+    {
+        PartialRecordingAreaStatusText.Text = BuildRecordingRegionStatusText();
+        UpdateRecordingRegionOverlay();
+        RefreshProjectSettingsSummary();
+        RefreshPrimaryActionStates();
+    }
+
+    private void ClearRecordingRegionSelection(bool keepToggleState, bool updateStatus)
+    {
+        _isRecordingRegionSelectionArmed = false;
+        _isRecordingRegionDragging = false;
+        _selectedRecordingRegionRect = null;
+        _recordingRegionPreviewRect = null;
+        _recordingRegionContract = null;
+        RecordingRegionOverlayCanvas.ReleasePointerCaptures();
+
+        if (!keepToggleState)
+        {
+            _isSyncingProjectSettingsUi = true;
+            try
+            {
+                PartialRecordingAreaToggle.IsOn = false;
+            }
+            finally
+            {
+                _isSyncingProjectSettingsUi = false;
+            }
+        }
+
+        if (updateStatus)
+            SetProjectSettingsStatus("Partial recording area cleared.");
+    }
+
+    private void ValidateRecordingRegionForSelectedTarget(bool showStatus)
+    {
+        if (_selectedCaptureItem is null)
+        {
+            if (_recordingRegionContract is not null || _selectedRecordingRegionRect.HasValue)
+                ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
+
+            if (showStatus && PartialRecordingAreaToggle.IsOn)
+                SetProjectSettingsStatus("Pick a capture target before selecting a partial area.");
+
+            return;
+        }
+
+        if (_recordingRegionContract is null)
+            return;
+
+        if (_recordingRegionContract.MatchesSource(
+            _selectedCaptureItem.DisplayName,
+            _selectedCaptureItem.Size.Width,
+            _selectedCaptureItem.Size.Height))
+        {
+            return;
+        }
+
+        ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
+        if (showStatus && PartialRecordingAreaToggle.IsOn)
+            SetProjectSettingsStatus("Selected area was cleared because it no longer matches the chosen capture source.");
+    }
+
+    private ExportSettings BuildRecordingStartSettings()
+    {
+        ExportSettings settings = _preRecordingSettings.Clone();
+        settings.CropRegion = new CropRegionSettings();
+
+        RecordingRegionContract? region = BuildRecordingRegionForSessionStart();
+        if (region is not null)
+            settings.CropRegion = region.ToCropRegionSettings();
+
+        return settings;
+    }
+
+    private RecordingRegionContract? BuildRecordingRegionForSessionStart()
+    {
+        if (!PartialRecordingAreaToggle.IsOn || _selectedCaptureItem is null || _recordingRegionContract is null || !_selectedRecordingRegionRect.HasValue)
+            return null;
+
+        return _recordingRegionContract.MatchesSource(
+            _selectedCaptureItem.DisplayName,
+            _selectedCaptureItem.Size.Width,
+            _selectedCaptureItem.Size.Height)
+            ? _recordingRegionContract.Clone()
+            : null;
+    }
+
+    private bool TryGetPreviewSurfaceLayout(out PreviewSurfaceLayout layout)
+    {
+        layout = default;
+        if (_selectedCaptureItem is null)
+            return false;
+
+        double hostWidth = PreviewSurfaceGrid.ActualWidth;
+        double hostHeight = PreviewSurfaceGrid.ActualHeight;
+        if (hostWidth <= 1
+            || hostHeight <= 1
+            || _selectedCaptureItem.Size.Width <= 0
+            || _selectedCaptureItem.Size.Height <= 0)
+        {
+            return false;
+        }
+
+        double scale = Math.Min(
+            hostWidth / _selectedCaptureItem.Size.Width,
+            hostHeight / _selectedCaptureItem.Size.Height);
+        double renderedWidth = _selectedCaptureItem.Size.Width * scale;
+        double renderedHeight = _selectedCaptureItem.Size.Height * scale;
+        double offsetX = (hostWidth - renderedWidth) / 2.0;
+        double offsetY = (hostHeight - renderedHeight) / 2.0;
+        layout = new PreviewSurfaceLayout(offsetX, offsetY, renderedWidth, renderedHeight);
+        return true;
+    }
+
+    private OutputRectF NormalizeRecordingRegionRect(OutputRectF rect)
+    {
+        const double minimumSize = 0.05;
+
+        double left = Math.Min(rect.Left, rect.Right);
+        double top = Math.Min(rect.Top, rect.Bottom);
+        double right = Math.Max(rect.Left, rect.Right);
+        double bottom = Math.Max(rect.Top, rect.Bottom);
+
+        left = Math.Clamp(left, 0, 1 - minimumSize);
+        top = Math.Clamp(top, 0, 1 - minimumSize);
+        right = Math.Clamp(right, left + minimumSize, 1);
+        bottom = Math.Clamp(bottom, top + minimumSize, 1);
+
+        return new OutputRectF((float)left, (float)top, (float)right, (float)bottom);
+    }
+
+    private void UpdateRecordingRegionOverlay()
+    {
+        if (!PartialRecordingAreaToggle.IsOn || PreviewImage.Visibility != Visibility.Visible)
+        {
+            RecordingRegionOverlayCanvas.Visibility = Visibility.Collapsed;
+            RecordingRegionOverlayBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (!TryGetPreviewSurfaceLayout(out PreviewSurfaceLayout layout))
+        {
+            RecordingRegionOverlayCanvas.Visibility = Visibility.Collapsed;
+            RecordingRegionOverlayBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        RecordingRegionOverlayCanvas.Width = PreviewSurfaceGrid.ActualWidth;
+        RecordingRegionOverlayCanvas.Height = PreviewSurfaceGrid.ActualHeight;
+        RecordingRegionOverlayCanvas.Visibility = Visibility.Visible;
+
+        OutputRectF? rect = _isRecordingRegionDragging && _recordingRegionPreviewRect.HasValue
+            ? _recordingRegionPreviewRect
+            : _selectedRecordingRegionRect;
+
+        if (!rect.HasValue)
+        {
+            RecordingRegionOverlayBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        double overlayLeft = layout.OffsetX + (rect.Value.Left * layout.Width);
+        double overlayTop = layout.OffsetY + (rect.Value.Top * layout.Height);
+        double overlayWidth = Math.Max(1, rect.Value.Width * layout.Width);
+        double overlayHeight = Math.Max(1, rect.Value.Height * layout.Height);
+
+        RecordingRegionOverlayBorder.Width = overlayWidth;
+        RecordingRegionOverlayBorder.Height = overlayHeight;
+        Canvas.SetLeft(RecordingRegionOverlayBorder, overlayLeft);
+        Canvas.SetTop(RecordingRegionOverlayBorder, overlayTop);
+        RecordingRegionOverlayBorder.Visibility = Visibility.Visible;
+    }
+
+    private RecordingRegionContract? CreateRecordingRegionContract(OutputRectF normalizedRect)
+    {
+        if (_selectedCaptureItem is null)
+            return null;
+
+        int sourceWidth = _selectedCaptureItem.Size.Width;
+        int sourceHeight = _selectedCaptureItem.Size.Height;
+        if (sourceWidth <= 0 || sourceHeight <= 0)
+            return null;
+
+        int left = Math.Clamp((int)Math.Round(normalizedRect.Left * sourceWidth), 0, sourceWidth - 1);
+        int top = Math.Clamp((int)Math.Round(normalizedRect.Top * sourceHeight), 0, sourceHeight - 1);
+        int right = Math.Clamp((int)Math.Round(normalizedRect.Right * sourceWidth), left + 1, sourceWidth);
+        int bottom = Math.Clamp((int)Math.Round(normalizedRect.Bottom * sourceHeight), top + 1, sourceHeight);
+
+        var contract = new RecordingRegionContract
+        {
+            SourceDisplayName = _selectedCaptureItem.DisplayName,
+            SourceWidth = sourceWidth,
+            SourceHeight = sourceHeight,
+            Left = left,
+            Top = top,
+            Width = right - left,
+            Height = bottom - top,
+        };
+
+        contract.Validate();
+        return contract;
+    }
+
+    private void ApplyRecordingRegion(OutputRectF normalizedRect, bool updateStatus)
+    {
+        RecordingRegionContract? contract = CreateRecordingRegionContract(normalizedRect);
+        if (contract is null)
+            return;
+
+        _selectedRecordingRegionRect = contract.ToNormalizedRect();
+        _recordingRegionContract = contract;
+        _recordingRegionPreviewRect = null;
+        _isRecordingRegionDragging = false;
+        _isRecordingRegionSelectionArmed = false;
+
+        if (updateStatus)
+            SetProjectSettingsStatus("Partial recording area selected.");
+    }
+
+    private string BuildRecordingRegionStatusText()
+    {
+        if (!PartialRecordingAreaToggle.IsOn)
+            return "Recording captures the full selected display.";
+
+        if (_selectedCaptureItem is null)
+            return "Pick a capture target first, then select an area on the preview. Recording still captures the full display and opens cropped to this area.";
+
+        if (_recordingRegionContract is not null)
+        {
+            string summary = $"Selected area: {_recordingRegionContract.Left},{_recordingRegionContract.Top} - {_recordingRegionContract.Right},{_recordingRegionContract.Bottom} ({_recordingRegionContract.Width} x {_recordingRegionContract.Height}px).";
+            return _isRecordingRegionSelectionArmed
+                ? $"{summary} Drag on the preview to replace it."
+                : $"{summary} Recording still captures the full display and opens cropped to this area.";
+        }
+
+        return _isRecordingRegionSelectionArmed
+            ? "Drag on the preview to choose an area. Recording still captures the full display and opens cropped to this area."
+            : "Select an area on the preview. Recording still captures the full display and opens cropped to this area.";
+    }
+
+    private void OnPreviewSurfaceSizeChanged(object sender, SizeChangedEventArgs e)
+        => UpdateRecordingRegionOverlay();
+
+    private void OnRecordingRegionOverlayPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!PartialRecordingAreaToggle.IsOn || !_isRecordingRegionSelectionArmed || _selectedCaptureItem is null)
+            return;
+
+        if (!TryGetPreviewSurfaceLayout(out PreviewSurfaceLayout layout))
+            return;
+
+        Point point = e.GetCurrentPoint(RecordingRegionOverlayCanvas).Position;
+        if (point.X < layout.OffsetX
+            || point.X > layout.OffsetX + layout.Width
+            || point.Y < layout.OffsetY
+            || point.Y > layout.OffsetY + layout.Height)
+        {
+            return;
+        }
+
+        _recordingRegionDragStartPoint = point;
+        _isRecordingRegionDragging = true;
+        _recordingRegionPreviewRect = null;
+        RecordingRegionOverlayCanvas.CapturePointer(e.Pointer);
+        UpdateRecordingRegionOverlay();
+        e.Handled = true;
+    }
+
+    private void OnRecordingRegionOverlayPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isRecordingRegionDragging)
+            return;
+
+        if (!TryGetPreviewSurfaceLayout(out PreviewSurfaceLayout layout))
+            return;
+
+        Point point = e.GetCurrentPoint(RecordingRegionOverlayCanvas).Position;
+        double startX = Math.Clamp((_recordingRegionDragStartPoint.X - layout.OffsetX) / layout.Width, 0, 1);
+        double startY = Math.Clamp((_recordingRegionDragStartPoint.Y - layout.OffsetY) / layout.Height, 0, 1);
+        double currentX = Math.Clamp((point.X - layout.OffsetX) / layout.Width, 0, 1);
+        double currentY = Math.Clamp((point.Y - layout.OffsetY) / layout.Height, 0, 1);
+
+        _recordingRegionPreviewRect = new OutputRectF(
+            (float)Math.Min(startX, currentX),
+            (float)Math.Min(startY, currentY),
+            (float)Math.Max(startX, currentX),
+            (float)Math.Max(startY, currentY));
+        UpdateRecordingRegionOverlay();
+        e.Handled = true;
+    }
+
+    private void OnRecordingRegionOverlayPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isRecordingRegionDragging)
+            return;
+
+        OutputRectF? previewRect = _recordingRegionPreviewRect;
+        _isRecordingRegionDragging = false;
+        _recordingRegionPreviewRect = null;
+        RecordingRegionOverlayCanvas.ReleasePointerCaptures();
+
+        if (!previewRect.HasValue)
+        {
+            UpdateRecordingRegionOverlay();
+            return;
+        }
+
+        if (previewRect.Value.Width < 0.05f || previewRect.Value.Height < 0.05f)
+        {
+            SetProjectSettingsStatus("Selected area is too small. Drag a larger region.");
+            UpdateRecordingRegionOverlay();
+            e.Handled = true;
+            return;
+        }
+
+        ApplyRecordingRegion(NormalizeRecordingRegionRect(previewRect.Value), updateStatus: true);
+        RefreshRecordingRegionUi();
+        e.Handled = true;
+    }
+
+    private void OnRecordingRegionOverlayPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isRecordingRegionDragging)
+            return;
+
+        _isRecordingRegionDragging = false;
+        _recordingRegionPreviewRect = null;
+        RecordingRegionOverlayCanvas.ReleasePointerCaptures();
+        UpdateRecordingRegionOverlay();
     }
 
     private void OnRecordingHotkeysToggled(object sender, RoutedEventArgs e)
@@ -1028,6 +1433,16 @@ public sealed partial class MainWindow : Window
             or RecordingCommandState.Stopping);
         RecordToggle.IsEnabled = canUseRecordToggle;
         PickTargetButton.IsEnabled = !isRecordingWorkflowActive;
+        PartialRecordingAreaToggle.IsEnabled = !isRecordingWorkflowActive;
+        SelectRecordingAreaButton.IsEnabled = !isRecordingWorkflowActive
+            && PartialRecordingAreaToggle.IsOn
+            && _selectedCaptureItem is not null;
+        ClearRecordingAreaButton.IsEnabled = !isRecordingWorkflowActive
+            && PartialRecordingAreaToggle.IsOn
+            && (_recordingRegionContract is not null
+                || _selectedRecordingRegionRect.HasValue
+                || _isRecordingRegionSelectionArmed
+                || _isRecordingRegionDragging);
 
         OpenFolderButton.IsEnabled = !isRecordingWorkflowActive
             && !string.IsNullOrWhiteSpace(preferredRevealDir)
@@ -1096,11 +1511,55 @@ public sealed partial class MainWindow : Window
         {
             var document = SessionProjectSettingsDocument.Load(SessionProjectSettingsDocument.GetPath(_selectedSessionEntry.SessionDir));
             _preRecordingSettings = document.InitialExportSettings.Clone();
+            _preRecordingSettings.CropRegion = new CropRegionSettings();
             _selectedPreRecordingPresetId = null;
+
+            string statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}.";
+            if (document.RecordingRegion is not null
+                && _selectedCaptureItem is not null
+                && document.RecordingRegion.MatchesSource(
+                    _selectedCaptureItem.DisplayName,
+                    _selectedCaptureItem.Size.Width,
+                    _selectedCaptureItem.Size.Height))
+            {
+                _isSyncingProjectSettingsUi = true;
+                try
+                {
+                    PartialRecordingAreaToggle.IsOn = true;
+                }
+                finally
+                {
+                    _isSyncingProjectSettingsUi = false;
+                }
+
+                _recordingRegionContract = document.RecordingRegion.Clone();
+                _selectedRecordingRegionRect = document.RecordingRegion.ToNormalizedRect();
+                _isRecordingRegionSelectionArmed = false;
+                _isRecordingRegionDragging = false;
+                _recordingRegionPreviewRect = null;
+                statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}, including the matching partial area.";
+            }
+            else
+            {
+                _isSyncingProjectSettingsUi = true;
+                try
+                {
+                    PartialRecordingAreaToggle.IsOn = false;
+                }
+                finally
+                {
+                    _isSyncingProjectSettingsUi = false;
+                }
+
+                ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
+                if (document.RecordingRegion is not null)
+                    statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}. Partial area was not restored because it does not match the current capture source.";
+            }
+
             SyncProjectSettingsControlsFromState();
             SavePreRecordingSettings();
-            RefreshProjectSettingsSummary();
-            SetProjectSettingsStatus($"Reused settings from {_selectedSessionEntry.SessionId}.");
+            RefreshRecordingRegionUi();
+            SetProjectSettingsStatus(statusMessage);
         }
         catch (Exception ex)
         {
@@ -1150,6 +1609,7 @@ public sealed partial class MainWindow : Window
                 var source = new SoftwareBitmapSource();
                 await source.SetBitmapAsync(bitmap);
                 PreviewImage.Source = source;
+                UpdateRecordingRegionOverlay();
             }
             catch (Exception ex)
             {

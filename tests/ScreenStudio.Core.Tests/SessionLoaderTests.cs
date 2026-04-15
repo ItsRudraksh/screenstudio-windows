@@ -42,6 +42,36 @@ public sealed class SessionLoaderTests
     }
 
     [Fact]
+    public void Load_UsesRecordingRegion_WhenSessionSnapshotExists()
+    {
+        using var temp = new TemporarySessionDirectory();
+        WriteSessionSkeleton(temp.Path);
+        new SessionProjectSettingsDocument
+        {
+            InitialExportSettings = new ExportSettings(),
+            RecordingRegion = new RecordingRegionContract
+            {
+                SourceDisplayName = "Display 2",
+                SourceWidth = 1920,
+                SourceHeight = 1080,
+                Left = 160,
+                Top = 90,
+                Width = 960,
+                Height = 540,
+            },
+        }.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.NotNull(loaded.RecordingRegion);
+        Assert.Equal("Display 2", loaded.RecordingRegion!.SourceDisplayName);
+        Assert.Equal(160, loaded.RecordingRegion.Left);
+        Assert.Equal(90, loaded.RecordingRegion.Top);
+        Assert.Equal(960, loaded.RecordingRegion.Width);
+        Assert.Equal(540, loaded.RecordingRegion.Height);
+    }
+
+    [Fact]
     public void Load_FallsBackWhenInitialExportSettingsAreMissing()
     {
         using var temp = new TemporarySessionDirectory();
@@ -50,6 +80,7 @@ public sealed class SessionLoaderTests
         var loaded = SessionLoader.Load(temp.Path);
 
         Assert.Null(loaded.InitialExportSettings);
+        Assert.Null(loaded.RecordingRegion);
     }
 
     [Fact]
@@ -62,6 +93,7 @@ public sealed class SessionLoaderTests
         var loaded = SessionLoader.Load(temp.Path);
 
         Assert.Null(loaded.InitialExportSettings);
+        Assert.Null(loaded.RecordingRegion);
     }
 
     [Fact]

@@ -132,17 +132,20 @@ public sealed class RecordingSession : IDisposable
     /// Awaitable — webcam pipeline is started before the shared clock to ensure
     /// PTS=0 on the first webcam frame, eliminating startup-offset sync drift.
     /// </summary>
-    public async Task StartRecordingAsync(ExportSettings? initialExportSettings = null)
+    public async Task StartRecordingAsync(
+        ExportSettings? initialExportSettings = null,
+        RecordingRegionContract? recordingRegion = null)
     {
         if (IsRecording) return;
 
         _startTime = DateTime.UtcNow;
 
-        if (initialExportSettings is not null)
+        if (initialExportSettings is not null || recordingRegion is not null)
         {
             var settingsDocument = new SessionProjectSettingsDocument
             {
-                InitialExportSettings = initialExportSettings.Clone(),
+                InitialExportSettings = initialExportSettings?.Clone() ?? new ExportSettings(),
+                RecordingRegion = recordingRegion?.Clone(),
             };
             settingsDocument.Save(_outputDir);
         }
