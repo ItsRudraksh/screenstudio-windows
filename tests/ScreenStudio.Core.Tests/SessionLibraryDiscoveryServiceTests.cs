@@ -88,6 +88,64 @@ public sealed class SessionLibraryDiscoveryServiceTests
     }
 
     [Fact]
+    public void Discover_ReturnsInterrupted_WhenLifecycleMarkerExistsWithoutArtifacts()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteLifecycleMarker(
+            sessionDir,
+            RecordingLifecycleState.Starting,
+            updatedUtc: new DateTime(2026, 4, 14, 12, 0, 5, DateTimeKind.Utc),
+            recordingStartTimeUtc: new DateTime(2026, 4, 14, 12, 0, 0, DateTimeKind.Utc));
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.True(entry.IsInterrupted);
+        Assert.Equal("Interrupted", entry.DisplayStatus);
+        Assert.Equal("Interrupted while starting recording.", entry.StatusDetail);
+        Assert.Equal(new DateTime(2026, 4, 14, 12, 0, 0, DateTimeKind.Utc), entry.SessionStartTimeUtc);
+        Assert.Equal(new DateTime(2026, 4, 14, 12, 0, 0, DateTimeKind.Utc), entry.SortTimestampUtc);
+    }
+
+    [Fact]
+    public void Discover_ReturnsInterrupted_WhenVideoExistsButMetadataIsMissing()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        WriteLifecycleMarker(
+            sessionDir,
+            RecordingLifecycleState.Recording,
+            updatedUtc: new DateTime(2026, 4, 14, 12, 0, 10, DateTimeKind.Utc),
+            recordingStartTimeUtc: new DateTime(2026, 4, 14, 12, 0, 0, DateTimeKind.Utc));
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.True(entry.IsInterrupted);
+        Assert.False(entry.CanOpen);
+        Assert.Equal("Recording was interrupted before finalization completed.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_ReturnsCorrupt_WhenLifecycleMarkerCannotBeRead()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        File.WriteAllText(Path.Combine(sessionDir, SessionStoragePaths.RecordingLifecycleFileName), "{ broken json");
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Corrupt, entry.Status);
+        Assert.False(entry.CanOpen);
+        Assert.Equal("recording_lifecycle.json could not be read.", entry.StatusDetail);
+    }
+
+    [Fact]
     public void IsSessionDirectoryOpenable_ReturnsTrue_ForValidSession()
     {
         using var temp = new TemporaryDirectory();
@@ -185,6 +243,20 @@ public sealed class SessionLibraryDiscoveryServiceTests
                 StartTimeUtc = startTimeUtc,
                 WebcamCaptured = webcamCaptured,
             }, JsonOptions));
+    }
+
+    private static void WriteLifecycleMarker(
+        string sessionDir,
+        RecordingLifecycleState state,
+        DateTime updatedUtc,
+        DateTime? recordingStartTimeUtc = null)
+    {
+        new RecordingLifecycleMarkerStore().Save(sessionDir, new RecordingLifecycleMarker
+        {
+            State = state,
+            UpdatedUtc = updatedUtc,
+            RecordingStartTimeUtc = recordingStartTimeUtc,
+        });
     }
 
     private sealed class TemporaryDirectory : IDisposable

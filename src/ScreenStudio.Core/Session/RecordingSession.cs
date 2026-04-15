@@ -19,6 +19,7 @@ public sealed class RecordingSession : IDisposable
 {
     // Shared clock — started once, read by all threads
     private readonly HighResolutionClock _clock = new();
+    private readonly RecordingLifecycleMarkerStore _lifecycleMarkerStore = new();
 
     // Stream components
     private ScreenCaptureEngine? _screenCapture;
@@ -139,6 +140,12 @@ public sealed class RecordingSession : IDisposable
         if (IsRecording) return;
 
         _startTime = DateTime.UtcNow;
+        _lifecycleMarkerStore.Save(_outputDir, new RecordingLifecycleMarker
+        {
+            State = RecordingLifecycleState.Starting,
+            UpdatedUtc = DateTime.UtcNow,
+            RecordingStartTimeUtc = _startTime,
+        });
 
         if (initialExportSettings is not null || recordingRegion is not null)
         {
@@ -190,6 +197,12 @@ public sealed class RecordingSession : IDisposable
         _micAudioCaptured    = _micAudio!.Start(Path.Combine(_outputDir, SessionStoragePaths.MicAudioFileName));
 
         IsRecording = true;
+        _lifecycleMarkerStore.Save(_outputDir, new RecordingLifecycleMarker
+        {
+            State = RecordingLifecycleState.Recording,
+            UpdatedUtc = DateTime.UtcNow,
+            RecordingStartTimeUtc = _startTime,
+        });
     }
 
     /// <summary>
@@ -199,6 +212,13 @@ public sealed class RecordingSession : IDisposable
     public async Task StopRecordingAsync()
     {
         if (!IsRecording) return;
+
+        _lifecycleMarkerStore.Save(_outputDir, new RecordingLifecycleMarker
+        {
+            State = RecordingLifecycleState.Finalizing,
+            UpdatedUtc = DateTime.UtcNow,
+            RecordingStartTimeUtc = _startTime,
+        });
 
         // Stop all producers first
         _screenCapture!.StopCapture();
@@ -265,6 +285,7 @@ public sealed class RecordingSession : IDisposable
             });
 
         IsRecording = false;
+        _lifecycleMarkerStore.Delete(_outputDir);
     }
 
     public void Dispose()

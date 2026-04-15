@@ -73,6 +73,7 @@ public sealed partial class MainWindow : Window
     private bool _isStartingRecording;
     private bool _isStoppingRecording;
     private bool _hasRecordingFault;
+    private int _interruptedSessionCount;
     private bool _isRecordingRegionSelectionArmed;
     private bool _isRecordingRegionDragging;
     private SessionLibraryEntry? _selectedSessionEntry;
@@ -520,6 +521,11 @@ public sealed partial class MainWindow : Window
             Debug.WriteLine($"[MainWindow] StopRecording failed: {ex}");
             _hasRecordingFault = true;
             _recordingStatusOverride = $"Error during finalization: {ex.Message}";
+            if (_session is not null)
+            {
+                _lastOutputDir = _session.OutputDirectory;
+                await RefreshSessionLibraryAsync(_lastOutputDir);
+            }
         }
         finally
         {
@@ -1227,6 +1233,7 @@ public sealed partial class MainWindow : Window
                 _isSyncingSessionLibrarySelection = false;
             }
 
+            UpdateRecoveryNeededState(entries);
             UpdateSessionLibraryStateAfterRefresh(entries);
             UpdateSessionLibrarySelectionUi(_selectedSessionEntry);
             if (_selectedSessionEntry is not null)
@@ -1248,6 +1255,7 @@ public sealed partial class MainWindow : Window
                 _isSyncingSessionLibrarySelection = false;
             }
 
+            UpdateRecoveryNeededState([]);
             UpdateSessionLibrarySelectionUi(null);
             SetSessionLibraryState($"Could not scan sessions: {ex.Message}");
         }
@@ -1273,7 +1281,33 @@ public sealed partial class MainWindow : Window
                 return preferredMatch;
         }
 
+        SessionLibraryEntry? interruptedMatch = entries.FirstOrDefault(entry => entry.IsInterrupted);
+        if (interruptedMatch is not null)
+            return interruptedMatch;
+
         return entries.FirstOrDefault(entry => entry.CanOpen) ?? entries.FirstOrDefault();
+    }
+
+    private void UpdateRecoveryNeededState(IReadOnlyList<SessionLibraryEntry> entries)
+    {
+        _interruptedSessionCount = entries.Count(entry => entry.IsInterrupted);
+        string? message = _interruptedSessionCount > 0
+            ? $"{BuildInterruptedSessionSummary(_interruptedSessionCount)} Review or discard it from the Session Library."
+            : null;
+        SetRecoveryBanner(message);
+    }
+
+    private void SetRecoveryBanner(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            SessionRecoveryBannerText.Text = string.Empty;
+            SessionRecoveryBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        SessionRecoveryBannerText.Text = text;
+        SessionRecoveryBanner.Visibility = Visibility.Visible;
     }
 
     private void UpdateSessionLibraryStateAfterRefresh(IReadOnlyList<SessionLibraryEntry> entries)
@@ -1454,6 +1488,7 @@ public sealed partial class MainWindow : Window
             && _selectedSessionEntry is not null
             && Directory.Exists(_selectedSessionEntry.SessionDir);
         ReuseSelectedSessionSettingsButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.HasReusableSettings == true;
+        DiscardSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive && CanDiscardSelectedSession(_selectedSessionEntry);
     }
 
     private string? GetPreferredRevealDirectory()
@@ -1564,6 +1599,45 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             SetProjectSettingsStatus($"Could not reuse settings: {ex.Message}");
+        }
+    }
+
+    private async void OnDiscardSelectedSession(object sender, RoutedEventArgs e)
+    {
+        if (!CanDiscardSelectedSession(_selectedSessionEntry))
+            return;
+
+        SessionLibraryEntry entry = _selectedSessionEntry!;
+        var dialog = new ContentDialog
+        {
+            Title = "Discard interrupted session?",
+            Content = $"Delete the interrupted session folder '{entry.SessionId}'? This only applies to interrupted sessions that cannot be opened.",
+            PrimaryButtonText = "Discard",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot,
+        };
+
+        if (await dialog.ShowAsync() is not ContentDialogResult.Primary)
+            return;
+
+        try
+        {
+            Directory.Delete(entry.SessionDir, recursive: true);
+            if (string.Equals(_lastOutputDir, entry.SessionDir, StringComparison.OrdinalIgnoreCase))
+                _lastOutputDir = string.Empty;
+
+            await RefreshSessionLibraryAsync();
+            _recordingStatusOverride = $"Discarded interrupted session — {entry.SessionId}";
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("Could not discard interrupted session", ex.Message);
+        }
+        finally
+        {
+            RefreshPrimaryActionStates();
+            RefreshWindowStatePresentation();
         }
     }
 
@@ -1723,6 +1797,15 @@ public sealed partial class MainWindow : Window
             return $"ScreenStudio: {_recordingStatusOverride}";
         }
 
+        string? recoveryMessage = GetRecoveryNeededMessage();
+        if (!string.IsNullOrWhiteSpace(recoveryMessage)
+            && state is not RecordingCommandState.Starting
+            and not RecordingCommandState.Recording
+            and not RecordingCommandState.Stopping)
+        {
+            return $"ScreenStudio: {recoveryMessage}";
+        }
+
         return state switch
         {
             RecordingCommandState.IdleUnarmed => "ScreenStudio: Select a capture target",
@@ -1743,6 +1826,15 @@ public sealed partial class MainWindow : Window
             and not RecordingCommandState.Stopping)
         {
             return _recordingStatusOverride;
+        }
+
+        string? recoveryMessage = GetRecoveryNeededMessage();
+        if (!string.IsNullOrWhiteSpace(recoveryMessage)
+            && state is not RecordingCommandState.Starting
+            and not RecordingCommandState.Recording
+            and not RecordingCommandState.Stopping)
+        {
+            return $"Ready — {recoveryMessage}";
         }
 
         return state switch
@@ -1828,6 +1920,33 @@ public sealed partial class MainWindow : Window
 
         return $"Hotkeys active: {string.Join(", ", active)}";
     }
+
+    private bool CanDiscardSelectedSession(SessionLibraryEntry? entry)
+        => entry is not null
+            && entry.IsInterrupted
+            && !entry.CanOpen
+            && Directory.Exists(entry.SessionDir)
+            && IsUnderSessionRoot(entry.SessionDir);
+
+    private bool IsUnderSessionRoot(string sessionDir)
+    {
+        string root = Path.GetFullPath(_sessionLibraryDiscoveryService.SessionRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        string candidate = Path.GetFullPath(sessionDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+
+        return candidate.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string? GetRecoveryNeededMessage()
+        => _interruptedSessionCount > 0 ? BuildInterruptedSessionSummary(_interruptedSessionCount) : null;
+
+    private static string BuildInterruptedSessionSummary(int count)
+        => count == 1
+            ? "1 interrupted session needs review."
+            : $"{count} interrupted sessions need review.";
 
     private void AppendHotkeyStatus(
         GlobalHotkeyAction action,

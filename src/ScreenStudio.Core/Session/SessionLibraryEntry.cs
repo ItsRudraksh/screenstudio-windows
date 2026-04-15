@@ -7,6 +7,7 @@ public sealed class SessionLibraryEntry
     public required SessionLibraryEntryStatus Status { get; init; }
     public required DateTime SortTimestampUtc { get; init; }
     public required string StatusDetail { get; init; }
+    public bool IsInterrupted { get; init; }
 
     public DateTime? SessionStartTimeUtc { get; init; }
     public double? DurationMs { get; init; }
@@ -57,6 +58,7 @@ public sealed class SessionLibraryEntry
         => Status switch
         {
             SessionLibraryEntryStatus.Valid => "Ready",
+            SessionLibraryEntryStatus.Incomplete when IsInterrupted => "Interrupted",
             SessionLibraryEntryStatus.Incomplete => "Incomplete",
             SessionLibraryEntryStatus.Corrupt => "Corrupt",
             _ => "Unknown",

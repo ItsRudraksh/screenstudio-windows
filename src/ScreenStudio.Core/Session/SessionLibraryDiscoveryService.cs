@@ -9,6 +9,7 @@ public sealed class SessionLibraryDiscoveryService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
     };
+    private static readonly RecordingLifecycleMarkerStore LifecycleMarkerStore = new();
 
     private readonly string _sessionRoot;
 
@@ -78,6 +79,7 @@ public sealed class SessionLibraryDiscoveryService
         string metadataPath = Path.Combine(sessionDir, SessionStoragePaths.SessionMetadataFileName);
         bool hasVideo = File.Exists(screenVideoPath);
         bool hasMetadata = File.Exists(metadataPath);
+        bool hasLifecycleMarker = LifecycleMarkerStore.Exists(sessionDir);
 
         SessionMetadata? metadata = null;
         bool metadataUnreadable = false;
@@ -94,15 +96,32 @@ public sealed class SessionLibraryDiscoveryService
             }
         }
 
-        var status = ResolveStatus(hasVideo, hasMetadata, metadata, metadataUnreadable);
+        RecordingLifecycleMarker? lifecycleMarker = null;
+        bool lifecycleMarkerUnreadable = false;
+        if (hasLifecycleMarker)
+        {
+            try
+            {
+                lifecycleMarker = LifecycleMarkerStore.Load(sessionDir);
+            }
+            catch
+            {
+                lifecycleMarkerUnreadable = true;
+            }
+        }
+
+        var status = ResolveStatus(hasVideo, metadata, metadataUnreadable, lifecycleMarkerUnreadable);
         return new SessionLibraryEntry
         {
             SessionDir = sessionDir,
             SessionId = Path.GetFileName(sessionDir),
             Status = status,
-            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable),
-            SortTimestampUtc = metadata?.StartTimeUtc.ToUniversalTime() ?? SafeGetDirectoryTimestampUtc(sessionDir),
-            SessionStartTimeUtc = metadata?.StartTimeUtc,
+            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable, lifecycleMarker, lifecycleMarkerUnreadable),
+            SortTimestampUtc = metadata?.StartTimeUtc.ToUniversalTime()
+                ?? lifecycleMarker?.RecordingStartTimeUtc?.ToUniversalTime()
+                ?? lifecycleMarker?.UpdatedUtc.ToUniversalTime()
+                ?? SafeGetDirectoryTimestampUtc(sessionDir),
+            SessionStartTimeUtc = metadata?.StartTimeUtc ?? lifecycleMarker?.RecordingStartTimeUtc,
             DurationMs = metadata?.DurationMs,
             Width = metadata?.Width,
             Height = metadata?.Height,
@@ -114,19 +133,20 @@ public sealed class SessionLibraryDiscoveryService
             ThumbnailPath = File.Exists(SessionStoragePaths.GetLibraryThumbnailPath(sessionDir))
                 ? SessionStoragePaths.GetLibraryThumbnailPath(sessionDir)
                 : null,
+            IsInterrupted = lifecycleMarker is not null && status == SessionLibraryEntryStatus.Incomplete,
         };
     }
 
     private static SessionLibraryEntryStatus ResolveStatus(
         bool hasVideo,
-        bool hasMetadata,
         SessionMetadata? metadata,
-        bool metadataUnreadable)
+        bool metadataUnreadable,
+        bool lifecycleMarkerUnreadable)
     {
         if (hasVideo && metadata is not null)
             return SessionLibraryEntryStatus.Valid;
 
-        if (metadataUnreadable)
+        if (metadataUnreadable || lifecycleMarkerUnreadable)
             return SessionLibraryEntryStatus.Corrupt;
 
         return SessionLibraryEntryStatus.Incomplete;
@@ -136,16 +156,36 @@ public sealed class SessionLibraryDiscoveryService
         SessionLibraryEntryStatus status,
         bool hasVideo,
         bool hasMetadata,
-        bool metadataUnreadable)
+        bool metadataUnreadable,
+        RecordingLifecycleMarker? lifecycleMarker,
+        bool lifecycleMarkerUnreadable)
     {
         return status switch
         {
             SessionLibraryEntryStatus.Valid => "Ready to open.",
             SessionLibraryEntryStatus.Corrupt when metadataUnreadable => "session_metadata.json could not be read.",
+            SessionLibraryEntryStatus.Corrupt when lifecycleMarkerUnreadable => "recording_lifecycle.json could not be read.",
+            SessionLibraryEntryStatus.Incomplete when lifecycleMarker is not null => BuildInterruptedStatusDetail(lifecycleMarker.State, hasVideo, hasMetadata),
             SessionLibraryEntryStatus.Incomplete when !hasVideo && !hasMetadata => "Missing screen.mp4 and session metadata.",
             SessionLibraryEntryStatus.Incomplete when !hasVideo => "Missing screen.mp4.",
             SessionLibraryEntryStatus.Incomplete when !hasMetadata => "Missing session_metadata.json.",
             _ => "Session is not openable.",
+        };
+    }
+
+    private static string BuildInterruptedStatusDetail(
+        RecordingLifecycleState state,
+        bool hasVideo,
+        bool hasMetadata)
+    {
+        return state switch
+        {
+            RecordingLifecycleState.Starting when !hasVideo && !hasMetadata => "Interrupted while starting recording.",
+            RecordingLifecycleState.Starting => "Recording startup did not complete cleanly.",
+            RecordingLifecycleState.Recording when hasVideo => "Recording was interrupted before finalization completed.",
+            RecordingLifecycleState.Recording => "Recording was interrupted before video finalization completed.",
+            RecordingLifecycleState.Finalizing => "Interrupted while finalizing recording.",
+            _ => "Recording was interrupted.",
         };
     }
 

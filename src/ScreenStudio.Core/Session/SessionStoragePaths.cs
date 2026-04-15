@@ -5,6 +5,7 @@ public static class SessionStoragePaths
     public const string DefaultRootFolderName = "ScreenStudio";
     public const string ScreenVideoFileName = "screen.mp4";
     public const string SessionMetadataFileName = "session_metadata.json";
+    public const string RecordingLifecycleFileName = "recording_lifecycle.json";
     public const string WebcamVideoFileName = "webcam.mp4";
     public const string SystemAudioFileName = "system_audio.wav";
     public const string MicAudioFileName = "mic_audio.wav";
@@ -30,10 +31,14 @@ public static class SessionStoragePaths
     public static string GetLibraryThumbnailPath(string sessionDir)
         => Path.Combine(sessionDir, LibraryThumbnailFileName);
 
+    public static string GetRecordingLifecyclePath(string sessionDir)
+        => Path.Combine(sessionDir, RecordingLifecycleFileName);
+
     public static bool IsKnownSessionArtifact(string fileName)
     {
         return string.Equals(fileName, ScreenVideoFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SessionMetadataFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, RecordingLifecycleFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, WebcamVideoFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SystemAudioFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, MicAudioFileName, StringComparison.OrdinalIgnoreCase)
