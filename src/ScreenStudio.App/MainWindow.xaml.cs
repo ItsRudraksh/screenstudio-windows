@@ -1,13 +1,16 @@
 using System.Diagnostics;
 using System.Collections.ObjectModel;
+using DrawingIcon = System.Drawing.Icon;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using ScreenStudio.App.Hotkeys;
 using ScreenStudio.App.Interop;
+using ScreenStudio.App.Shell;
 using ScreenStudio.Core.AppState;
 using ScreenStudio.Core.Capture;
 using ScreenStudio.Core.Export;
@@ -44,6 +47,7 @@ public sealed partial class MainWindow : Window
     {
         UiButton,
         GlobalHotkey,
+        Tray,
     }
 
     private RecordingSession? _session;
@@ -73,6 +77,8 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<SessionLibraryEntry> _sessionLibraryEntries = new();
     private int _sessionLibraryRefreshVersion;
     private nint _windowHandle;
+    private bool _allowActualClose;
+    private DrawingIcon? _windowIcon;
 
     // UI thread dispatcher (used from non-UI threads to update controls)
     private readonly DispatcherQueue _dispatcher;
@@ -83,6 +89,7 @@ public sealed partial class MainWindow : Window
     private readonly SessionLibraryThumbnailProvider _sessionLibraryThumbnailProvider;
     private readonly SessionLibraryUiStateStore _sessionLibraryUiStateStore;
     private GlobalHotkeyService? _globalHotkeyService;
+    private SystemTrayController? _systemTrayController;
 
     public MainWindow()
     {
@@ -96,15 +103,18 @@ public sealed partial class MainWindow : Window
         _sessionLibraryThumbnailProvider = new SessionLibraryThumbnailProvider();
         _sessionLibraryUiStateStore = SessionLibraryUiStateStore.CreateDefault();
         _windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        InitializeWindowIcon();
 
         // Expand window to a comfortable default size
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1100, 720));
+        AppWindow.Closing += OnAppWindowClosing;
         Closed += OnWindowClosed;
 
         InitializePreRecordingProjectSettings();
         InitializeGlobalHotkeySettings();
         InitializeSessionLibrary();
         InitializeGlobalHotkeys();
+        InitializeSystemTray();
         RefreshPrimaryActionStates();
         RefreshWindowStatePresentation();
 
@@ -337,6 +347,67 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void InitializeWindowIcon()
+    {
+        string iconPath = GetApplicationIconPath();
+        if (!File.Exists(iconPath) || _windowHandle == nint.Zero)
+            return;
+
+        try
+        {
+            _windowIcon = new DrawingIcon(iconPath);
+            HotkeyNativeMethods.SendMessage(_windowHandle, HotkeyNativeMethods.WM_SETICON, HotkeyNativeMethods.ICON_SMALL, _windowIcon.Handle);
+            HotkeyNativeMethods.SendMessage(_windowHandle, HotkeyNativeMethods.WM_SETICON, HotkeyNativeMethods.ICON_BIG, _windowIcon.Handle);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[MainWindow] Window icon initialization failed: {ex.Message}");
+        }
+    }
+
+    private void InitializeSystemTray()
+    {
+        string iconPath = GetApplicationIconPath();
+        if (!File.Exists(iconPath))
+            return;
+
+        try
+        {
+            _systemTrayController = new SystemTrayController(_windowHandle, iconPath);
+            _systemTrayController.ShowRequested += OnTrayShowRequested;
+            _systemTrayController.StartRequested += OnTrayStartRequested;
+            _systemTrayController.StopRequested += OnTrayStopRequested;
+            _systemTrayController.ExitRequested += OnTrayExitRequested;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[MainWindow] System tray initialization failed: {ex}");
+            _systemTrayController = null;
+        }
+    }
+
+    private static string GetApplicationIconPath()
+        => Path.Combine(AppContext.BaseDirectory, "Assets", "icon", "icon.ico");
+
+    private void OnTrayShowRequested(object? sender, EventArgs e)
+        => RestoreAndActivateWindow();
+
+    private void OnTrayStartRequested(object? sender, EventArgs e)
+        => _ = TryStartRecordingAsync(RecordingTrigger.Tray);
+
+    private void OnTrayStopRequested(object? sender, EventArgs e)
+        => _ = TryStopRecordingAsync(RecordingTrigger.Tray);
+
+    private void OnTrayExitRequested(object? sender, EventArgs e)
+    {
+        if (!CanExitApplicationFromTray(GetRecordingCommandState()))
+            return;
+
+        DisposeSystemTray();
+        _allowActualClose = true;
+        Close();
+    }
+
     private async Task TryStartRecordingAsync(RecordingTrigger trigger)
     {
         RecordingCommandState state = GetRecordingCommandState();
@@ -432,7 +503,7 @@ public sealed partial class MainWindow : Window
     private void HandleUnarmedStartAttempt(RecordingTrigger trigger)
     {
         _recordingStatusOverride = "Select a capture target before starting recording.";
-        if (trigger == RecordingTrigger.GlobalHotkey)
+        if (trigger is RecordingTrigger.GlobalHotkey or RecordingTrigger.Tray)
             RestoreAndActivateWindow();
 
         RefreshPrimaryActionStates();
@@ -954,13 +1025,7 @@ public sealed partial class MainWindow : Window
             or RecordingCommandState.Stopping;
         string? preferredRevealDir = GetPreferredRevealDirectory();
         string? preferredOpenDir = GetPreferredOpenableSessionDirectory();
-
-        bool canRetryFromFaultedState = state == RecordingCommandState.Faulted
-            && _selectedCaptureItem is not null
-            && _session is not null;
-        bool canUseRecordToggle = state == RecordingCommandState.IdleArmed
-            || state == RecordingCommandState.Recording
-            || canRetryFromFaultedState;
+        bool canUseRecordToggle = CanStartRecordingFromShell(state) || CanStopRecordingFromShell(state);
 
         RecordToggle.Content = state is RecordingCommandState.Recording
             or RecordingCommandState.Starting
@@ -1134,6 +1199,20 @@ public sealed partial class MainWindow : Window
             : RecordingCommandState.IdleUnarmed;
     }
 
+    private bool CanStartRecordingFromShell(RecordingCommandState state)
+        => state == RecordingCommandState.IdleArmed
+            || (state == RecordingCommandState.Faulted
+                && _selectedCaptureItem is not null
+                && _session is not null);
+
+    private static bool CanStopRecordingFromShell(RecordingCommandState state)
+        => state == RecordingCommandState.Recording;
+
+    private static bool CanExitApplicationFromTray(RecordingCommandState state)
+        => state is not RecordingCommandState.Starting
+            and not RecordingCommandState.Recording
+            and not RecordingCommandState.Stopping;
+
     private void RefreshWindowStatePresentation()
     {
         RecordingCommandState state = GetRecordingCommandState();
@@ -1149,6 +1228,60 @@ public sealed partial class MainWindow : Window
 
         StatusText.Text = BuildStatusText(state);
         QuickAccessStatusText.Text = BuildQuickAccessStatusText();
+        RefreshSystemTrayState(state);
+    }
+
+    private void RefreshSystemTrayState(RecordingCommandState state)
+    {
+        _systemTrayController?.Update(BuildSystemTrayState(state));
+    }
+
+    private void DisposeSystemTray()
+    {
+        if (_systemTrayController is null)
+            return;
+
+        _systemTrayController.ShowRequested -= OnTrayShowRequested;
+        _systemTrayController.StartRequested -= OnTrayStartRequested;
+        _systemTrayController.StopRequested -= OnTrayStopRequested;
+        _systemTrayController.ExitRequested -= OnTrayExitRequested;
+        _systemTrayController.Dispose();
+        _systemTrayController = null;
+    }
+
+    private SystemTrayState BuildSystemTrayState(RecordingCommandState state)
+    {
+        bool canStop = CanStopRecordingFromShell(state);
+        bool canStart = CanStartRecordingFromShell(state);
+
+        return new SystemTrayState(
+            ToolTipText: BuildSystemTrayToolTipText(state),
+            PrimaryActionLabel: canStop ? "Stop Recording" : "Start Recording",
+            PrimaryAction: canStop ? SystemTrayPrimaryAction.StopRecording : SystemTrayPrimaryAction.StartRecording,
+            IsPrimaryActionEnabled: canStop || canStart,
+            CanExit: CanExitApplicationFromTray(state));
+    }
+
+    private string BuildSystemTrayToolTipText(RecordingCommandState state)
+    {
+        if (!string.IsNullOrWhiteSpace(_recordingStatusOverride)
+            && state is not RecordingCommandState.Starting
+            and not RecordingCommandState.Recording
+            and not RecordingCommandState.Stopping)
+        {
+            return $"ScreenStudio: {_recordingStatusOverride}";
+        }
+
+        return state switch
+        {
+            RecordingCommandState.IdleUnarmed => "ScreenStudio: Select a capture target",
+            RecordingCommandState.IdleArmed => "ScreenStudio: Ready to record",
+            RecordingCommandState.Starting => "ScreenStudio: Starting recording",
+            RecordingCommandState.Recording => "ScreenStudio: Recording",
+            RecordingCommandState.Stopping => "ScreenStudio: Finalizing recording",
+            RecordingCommandState.Faulted => "ScreenStudio: Recording error",
+            _ => "ScreenStudio",
+        };
     }
 
     private string BuildStatusText(RecordingCommandState state)
@@ -1329,11 +1462,29 @@ public sealed partial class MainWindow : Window
         if (_windowHandle == nint.Zero)
             return;
 
+        if (!HotkeyNativeMethods.IsWindowVisible(_windowHandle))
+            HotkeyNativeMethods.ShowWindow(_windowHandle, HotkeyNativeMethods.SW_SHOW);
+
         if (HotkeyNativeMethods.IsIconic(_windowHandle))
             HotkeyNativeMethods.ShowWindow(_windowHandle, HotkeyNativeMethods.SW_RESTORE);
 
         Activate();
         HotkeyNativeMethods.SetForegroundWindow(_windowHandle);
+    }
+
+    private void HideToSystemTray()
+    {
+        if (_windowHandle != nint.Zero && HotkeyNativeMethods.IsWindowVisible(_windowHandle))
+            HotkeyNativeMethods.ShowWindow(_windowHandle, HotkeyNativeMethods.SW_HIDE);
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_allowActualClose || _systemTrayController is null)
+            return;
+
+        args.Cancel = true;
+        HideToSystemTray();
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
@@ -1376,6 +1527,7 @@ public sealed partial class MainWindow : Window
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         StopStatusTimer();
+        AppWindow.Closing -= OnAppWindowClosing;
 
         if (_globalHotkeyService is not null)
         {
@@ -1385,8 +1537,12 @@ public sealed partial class MainWindow : Window
             _globalHotkeyService = null;
         }
 
+        DisposeSystemTray();
+
         _session?.Dispose();
         _session = null;
+        _windowIcon?.Dispose();
+        _windowIcon = null;
         Closed -= OnWindowClosed;
     }
 }
