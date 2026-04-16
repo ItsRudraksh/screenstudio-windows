@@ -9,6 +9,9 @@ public partial class App : Application
 {
     private Window? _window;
 
+    internal static MainWindow? MainWindowInstance
+        => Current is App app ? app._window as MainWindow : null;
+
     public App()
     {
         InitializeComponent();

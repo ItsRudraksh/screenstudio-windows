@@ -5,7 +5,13 @@
     xmlns:session="using:ScreenStudio.Core.Session"
     Title="ScreenStudio">
 
-    <Grid Padding="24" RowDefinitions="Auto,*,Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    <Grid x:Name="RootGrid"
+          Padding="24" RowDefinitions="Auto,*,Auto" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="K"
+                                 Modifiers="Control"
+                                 Invoked="OnCommandPaletteInvoked" />
+        </Grid.KeyboardAccelerators>
 
         <!-- ── Top bar: controls ───────────────────────────────────── -->
         <StackPanel Grid.Row="0" Spacing="8">

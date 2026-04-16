@@ -91,6 +91,7 @@ public sealed partial class MainWindow : Window
     private nint _windowHandle;
     private bool _allowActualClose;
     private DrawingIcon? _windowIcon;
+    private CommandPaletteDialog? _commandPaletteDialog;
 
     // UI thread dispatcher (used from non-UI threads to update controls)
     private readonly DispatcherQueue _dispatcher;
@@ -202,6 +203,12 @@ public sealed partial class MainWindow : Window
             return;
 
         await TryStopRecordingAsync(RecordingTrigger.UiButton);
+    }
+
+    private async void OnCommandPaletteInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await ShowCommandPaletteAsync();
     }
 
     // ── Camera management ─────────────────────────────────────────────────────
@@ -419,6 +426,9 @@ public sealed partial class MainWindow : Window
         => _ = TryStopRecordingAsync(RecordingTrigger.Tray);
 
     private void OnTrayExitRequested(object? sender, EventArgs e)
+        => TryExitApplication();
+
+    private void TryExitApplication()
     {
         if (!CanExitApplicationFromTray(GetRecordingCommandState()))
             return;
@@ -1347,9 +1357,15 @@ public sealed partial class MainWindow : Window
     }
 
     private async void OnRefreshSessionLibrary(object sender, RoutedEventArgs e)
-        => await RefreshSessionLibraryAsync(_selectedSessionEntry?.SessionDir);
+        => await RefreshSessionLibraryFromCurrentSelectionAsync();
+
+    private Task RefreshSessionLibraryFromCurrentSelectionAsync()
+        => RefreshSessionLibraryAsync(_selectedSessionEntry?.SessionDir);
 
     private async void OnImportVideo(object sender, RoutedEventArgs e)
+        => await ImportVideoAsync();
+
+    private async Task ImportVideoAsync()
     {
         try
         {
@@ -1392,6 +1408,9 @@ public sealed partial class MainWindow : Window
     }
 
     private async void OnImportPackage(object sender, RoutedEventArgs e)
+        => await ImportPackageAsync();
+
+    private async Task ImportPackageAsync()
     {
         try
         {
@@ -1585,6 +1604,7 @@ public sealed partial class MainWindow : Window
         ReuseSelectedSessionSettingsButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.HasReusableSettings == true;
         ExportSelectedSessionPackageButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.CanOpen == true;
         DiscardSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive && CanDiscardSelectedSession(_selectedSessionEntry);
+        RefreshCommandPaletteIfOpen();
     }
 
     private string? GetPreferredRevealDirectory()
@@ -1617,15 +1637,20 @@ public sealed partial class MainWindow : Window
     }
 
     private void OnOpenSelectedSession(object sender, RoutedEventArgs e)
+        => OpenSelectedSession();
+
+    private void OpenSelectedSession()
     {
         if (_selectedSessionEntry?.CanOpen != true)
             return;
 
-        var exportWindow = new ExportWindow(_selectedSessionEntry.SessionDir);
-        exportWindow.Activate();
+        OpenExportWindow(_selectedSessionEntry.SessionDir);
     }
 
     private void OnRevealSelectedSession(object sender, RoutedEventArgs e)
+        => RevealSelectedSession();
+
+    private void RevealSelectedSession()
     {
         if (_selectedSessionEntry is null || !Directory.Exists(_selectedSessionEntry.SessionDir))
             return;
@@ -1634,6 +1659,9 @@ public sealed partial class MainWindow : Window
     }
 
     private async void OnExportSelectedSessionPackage(object sender, RoutedEventArgs e)
+        => await ExportSelectedSessionPackageAsync();
+
+    private async Task ExportSelectedSessionPackageAsync()
     {
         if (_selectedSessionEntry?.CanOpen != true)
             return;
@@ -1680,6 +1708,9 @@ public sealed partial class MainWindow : Window
     }
 
     private void OnReuseSelectedSessionSettings(object sender, RoutedEventArgs e)
+        => ReuseSelectedSessionSettings();
+
+    private void ReuseSelectedSessionSettings()
     {
         if (_selectedSessionEntry?.HasReusableSettings != true)
             return;
@@ -1745,6 +1776,9 @@ public sealed partial class MainWindow : Window
     }
 
     private async void OnDiscardSelectedSession(object sender, RoutedEventArgs e)
+        => await DiscardSelectedSessionAsync();
+
+    private async Task DiscardSelectedSessionAsync()
     {
         if (!CanDiscardSelectedSession(_selectedSessionEntry))
             return;
@@ -1787,6 +1821,9 @@ public sealed partial class MainWindow : Window
 
 
     private void OnOpenFolder(object sender, RoutedEventArgs e)
+        => OpenPreferredRevealDirectory();
+
+    private void OpenPreferredRevealDirectory()
     {
         string? directory = GetPreferredRevealDirectory();
         if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
@@ -1794,13 +1831,328 @@ public sealed partial class MainWindow : Window
     }
 
     private void OnExport(object sender, RoutedEventArgs e)
+        => OpenPreferredExportWindow();
+
+    private void OpenPreferredExportWindow()
     {
         string? sessionDir = GetPreferredOpenableSessionDirectory();
         if (string.IsNullOrWhiteSpace(sessionDir))
             return;
 
+        OpenExportWindow(sessionDir);
+    }
+
+    private void OpenExportWindow(string sessionDir)
+    {
         var exportWindow = new ExportWindow(sessionDir);
         exportWindow.Activate();
+    }
+
+    private async Task ShowCommandPaletteAsync()
+    {
+        if (_commandPaletteDialog?.IsOpen == true)
+        {
+            _commandPaletteDialog.RefreshItems();
+            return;
+        }
+
+        _commandPaletteDialog = new CommandPaletteDialog(
+            "Quick Actions",
+            BuildCommandPaletteItems);
+        _commandPaletteDialog.Closed += OnCommandPaletteClosed;
+        await _commandPaletteDialog.ShowPaletteAsync(RootGrid.XamlRoot);
+    }
+
+    private void OnCommandPaletteClosed(ContentDialog sender, ContentDialogClosedEventArgs args)
+    {
+        if (_commandPaletteDialog is not null)
+            _commandPaletteDialog.Closed -= OnCommandPaletteClosed;
+
+        _commandPaletteDialog = null;
+    }
+
+    private void RefreshCommandPaletteIfOpen()
+        => _commandPaletteDialog?.RefreshItems();
+
+    private IReadOnlyList<CommandPaletteItem> BuildCommandPaletteItems()
+    {
+        RecordingCommandState state = GetRecordingCommandState();
+        bool isRecordingWorkflowActive = state is RecordingCommandState.Starting
+            or RecordingCommandState.Recording
+            or RecordingCommandState.Stopping;
+        string? preferredRevealDir = GetPreferredRevealDirectory();
+        string? preferredOpenDir = GetPreferredOpenableSessionDirectory();
+        SessionLibraryEntry? selectedSession = _selectedSessionEntry;
+
+        return
+        [
+            new CommandPaletteItem
+            {
+                Id = "record.start",
+                Title = "Start Recording",
+                Subtitle = BuildCaptureTargetSummary(),
+                Group = "Recording",
+                Keywords = "record capture start hotkey",
+                IsEnabled = CanStartRecordingFromShell(state),
+                DisabledReason = BuildStartRecordingDisabledReason(state),
+                ExecuteAsync = () => TryStartRecordingAsync(RecordingTrigger.UiButton),
+            },
+            new CommandPaletteItem
+            {
+                Id = "record.stop",
+                Title = "Stop Recording",
+                Subtitle = "Stop the active recording session.",
+                Group = "Recording",
+                Keywords = "record capture stop finalize",
+                IsEnabled = CanStopRecordingFromShell(state),
+                DisabledReason = BuildStopRecordingDisabledReason(state),
+                ExecuteAsync = () => TryStopRecordingAsync(RecordingTrigger.UiButton),
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.open-export",
+                Title = "Open Export",
+                Subtitle = preferredOpenDir is null
+                    ? "Open the last valid session in the export window."
+                    : $"Open {Path.GetFileName(preferredOpenDir)} in the export window.",
+                Group = "Sessions",
+                Keywords = "export open session selected",
+                IsEnabled = !isRecordingWorkflowActive && !string.IsNullOrWhiteSpace(preferredOpenDir),
+                DisabledReason = isRecordingWorkflowActive
+                    ? "Wait for the recording workflow to finish."
+                    : "No valid session is available to export.",
+                ExecuteAsync = () =>
+                {
+                    OpenPreferredExportWindow();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.open-selected",
+                Title = "Open Selected Session",
+                Subtitle = selectedSession?.SessionId is null
+                    ? "Open the currently selected session."
+                    : $"Open {selectedSession.SessionId}.",
+                Group = "Sessions",
+                Keywords = "open selected session library export",
+                IsEnabled = !isRecordingWorkflowActive && selectedSession?.CanOpen == true,
+                DisabledReason = BuildSelectedSessionOpenDisabledReason(isRecordingWorkflowActive, selectedSession),
+                ExecuteAsync = () =>
+                {
+                    OpenSelectedSession();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.reuse-settings",
+                Title = "Reuse Selected Session Settings",
+                Subtitle = "Copy the selected session's reusable export settings into the main window.",
+                Group = "Sessions",
+                Keywords = "reuse preset settings selected session",
+                IsEnabled = !isRecordingWorkflowActive && selectedSession?.HasReusableSettings == true,
+                DisabledReason = BuildReuseSettingsDisabledReason(isRecordingWorkflowActive, selectedSession),
+                ExecuteAsync = () =>
+                {
+                    ReuseSelectedSessionSettings();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.reveal-selected",
+                Title = "Reveal Selected Session",
+                Subtitle = "Open the selected session folder in Explorer.",
+                Group = "Sessions",
+                Keywords = "reveal selected session folder explorer",
+                IsEnabled = !isRecordingWorkflowActive
+                    && selectedSession is not null
+                    && Directory.Exists(selectedSession.SessionDir),
+                DisabledReason = isRecordingWorkflowActive
+                    ? "Wait for the recording workflow to finish."
+                    : selectedSession is null
+                        ? "Select a session first."
+                        : "The selected session folder is unavailable.",
+                ExecuteAsync = () =>
+                {
+                    RevealSelectedSession();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.package-export",
+                Title = "Export Selected Session as Package",
+                Subtitle = "Create a portable .sspkg archive from the selected session.",
+                Group = "Import / Package",
+                Keywords = "package export session sspkg portable",
+                IsEnabled = !isRecordingWorkflowActive && selectedSession?.CanOpen == true,
+                DisabledReason = BuildSelectedSessionOpenDisabledReason(isRecordingWorkflowActive, selectedSession),
+                ExecuteAsync = ExportSelectedSessionPackageAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.package-import",
+                Title = "Import Package",
+                Subtitle = "Import a portable .sspkg session package.",
+                Group = "Import / Package",
+                Keywords = "import package sspkg zip session",
+                IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary,
+                DisabledReason = BuildLibraryMutationDisabledReason(isRecordingWorkflowActive),
+                ExecuteAsync = ImportPackageAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.video-import",
+                Title = "Import Existing Video",
+                Subtitle = "Create a bounded session from an existing video file.",
+                Group = "Import / Package",
+                Keywords = "import video mp4 mov mkv",
+                IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary,
+                DisabledReason = BuildLibraryMutationDisabledReason(isRecordingWorkflowActive),
+                ExecuteAsync = ImportVideoAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "library.refresh",
+                Title = "Refresh Session Library",
+                Subtitle = "Rescan local sessions and refresh selection state.",
+                Group = "Sessions",
+                Keywords = "refresh session library rescan",
+                IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary,
+                DisabledReason = BuildLibraryMutationDisabledReason(isRecordingWorkflowActive),
+                ExecuteAsync = RefreshSessionLibraryFromCurrentSelectionAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "session.discard-interrupted",
+                Title = "Discard Interrupted Session",
+                Subtitle = "Delete the selected interrupted session if it cannot be opened safely.",
+                Group = "Sessions",
+                Keywords = "discard interrupted delete broken session",
+                IsEnabled = !isRecordingWorkflowActive && CanDiscardSelectedSession(selectedSession),
+                DisabledReason = BuildDiscardSelectedSessionDisabledReason(isRecordingWorkflowActive, selectedSession),
+                ExecuteAsync = DiscardSelectedSessionAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "folder.open-output",
+                Title = "Open Output Folder",
+                Subtitle = preferredRevealDir is null
+                    ? "Reveal the selected session or default session root."
+                    : $"Reveal {Path.GetFileName(preferredRevealDir)} in Explorer.",
+                Group = "Window / App",
+                Keywords = "open output folder reveal explorer",
+                IsEnabled = !isRecordingWorkflowActive
+                    && !string.IsNullOrWhiteSpace(preferredRevealDir)
+                    && Directory.Exists(preferredRevealDir),
+                DisabledReason = isRecordingWorkflowActive
+                    ? "Wait for the recording workflow to finish."
+                    : "No output folder is available yet.",
+                ExecuteAsync = () =>
+                {
+                    OpenPreferredRevealDirectory();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "app.exit",
+                Title = "Exit",
+                Subtitle = "Close ScreenStudio.",
+                Group = "Window / App",
+                Keywords = "exit quit close app",
+                IsEnabled = CanExitApplicationFromTray(state),
+                DisabledReason = CanExitApplicationFromTray(state)
+                    ? null
+                    : "Exit is disabled while a recording is starting, active, or stopping.",
+                ExecuteAsync = () =>
+                {
+                    TryExitApplication();
+                    return Task.CompletedTask;
+                },
+            },
+        ];
+    }
+
+    private string? BuildStartRecordingDisabledReason(RecordingCommandState state)
+    {
+        if (CanStartRecordingFromShell(state))
+            return null;
+
+        return state switch
+        {
+            RecordingCommandState.IdleUnarmed => "Select a capture target before starting recording.",
+            RecordingCommandState.Starting => "Recording is already starting.",
+            RecordingCommandState.Recording => "A recording is already in progress.",
+            RecordingCommandState.Stopping => "Wait for the current recording to finish stopping.",
+            RecordingCommandState.Faulted => "Resolve the current recording fault before starting again.",
+            _ => "Start recording is unavailable in the current state.",
+        };
+    }
+
+    private static string? BuildStopRecordingDisabledReason(RecordingCommandState state)
+        => CanStopRecordingFromShell(state)
+            ? null
+            : state switch
+            {
+                RecordingCommandState.Starting => "Wait for recording to start before stopping it.",
+                RecordingCommandState.Stopping => "Recording is already stopping.",
+                _ => "No active recording is running.",
+            };
+
+    private static string? BuildSelectedSessionOpenDisabledReason(bool isRecordingWorkflowActive, SessionLibraryEntry? selectedSession)
+    {
+        if (isRecordingWorkflowActive)
+            return "Wait for the recording workflow to finish.";
+
+        if (selectedSession is null)
+            return "Select a session first.";
+
+        return selectedSession.CanOpen
+            ? null
+            : selectedSession.StatusDetail;
+    }
+
+    private static string? BuildReuseSettingsDisabledReason(bool isRecordingWorkflowActive, SessionLibraryEntry? selectedSession)
+    {
+        if (isRecordingWorkflowActive)
+            return "Wait for the recording workflow to finish.";
+
+        if (selectedSession is null)
+            return "Select a session first.";
+
+        return selectedSession.HasReusableSettings
+            ? null
+            : "The selected session does not expose reusable settings.";
+    }
+
+    private static string? BuildDiscardSelectedSessionDisabledReason(bool isRecordingWorkflowActive, SessionLibraryEntry? selectedSession)
+    {
+        if (isRecordingWorkflowActive)
+            return "Wait for the recording workflow to finish.";
+
+        if (selectedSession is null)
+            return "Select a session first.";
+
+        if (!selectedSession.IsInterrupted)
+            return "Only interrupted sessions can be discarded from here.";
+
+        if (selectedSession.CanOpen)
+            return "Openable sessions cannot be discarded with the interrupted-session action.";
+
+        return "The selected session is not safe to discard.";
+    }
+
+    private string? BuildLibraryMutationDisabledReason(bool isRecordingWorkflowActive)
+    {
+        if (isRecordingWorkflowActive)
+            return "Wait for the recording workflow to finish.";
+
+        return _isRefreshingSessionLibrary
+            ? "The session library is already refreshing."
+            : null;
     }
 
     // ── Live preview ──────────────────────────────────────────────────────────
@@ -2168,6 +2520,9 @@ public sealed partial class MainWindow : Window
             _isUpdatingRecordToggle = false;
         }
     }
+
+    internal void RestoreAndActivateFromShell()
+        => RestoreAndActivateWindow();
 
     private void RestoreAndActivateWindow()
     {

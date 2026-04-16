@@ -7,6 +7,11 @@
     <Grid x:Name="RootGrid"
           Padding="24" RowDefinitions="*,Auto"
           Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="K"
+                                 Modifiers="Control"
+                                 Invoked="OnCommandPaletteInvoked" />
+        </Grid.KeyboardAccelerators>
 
         <!-- ── Main content: preview + settings ─────────────────────────── -->
         <Grid Grid.Row="0" ColumnDefinitions="*,320" ColumnSpacing="24">

@@ -180,6 +180,7 @@ public sealed partial class ExportWindow : Window
     private double? _pendingStillPreviewEditedMs;
     private long _stillPreviewRequestVersion;
     private PreviewFrameResult? _latestPreviewFrame;
+    private CommandPaletteDialog? _commandPaletteDialog;
 
     private readonly record struct ManualZoomTimelineInteraction(string RegionId, ManualZoomTimelineDragMode Mode);
     private readonly record struct WebcamLayoutTimelineInteraction(string EventId, WebcamLayoutTimelineDragMode Mode);
@@ -255,6 +256,12 @@ public sealed partial class ExportWindow : Window
         {
             RequestStillPreview();
         }
+    }
+
+    private async void OnCommandPaletteInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await ShowCommandPaletteAsync();
     }
 
     // ── Settings change handlers ──────────────────────────────────────────────
@@ -1234,6 +1241,9 @@ public sealed partial class ExportWindow : Window
         => EndCropOverlayDrag();
 
     private void OnPlayPauseClick(object sender, RoutedEventArgs e)
+        => TogglePreviewPlayback();
+
+    private void TogglePreviewPlayback()
     {
         if (_isPreviewPlaying)
         {
@@ -1245,12 +1255,19 @@ public sealed partial class ExportWindow : Window
     }
 
     private async void OnPreviewHereClick(object sender, RoutedEventArgs e)
+        => await PreviewHereAsync();
+
+    private Task PreviewHereAsync()
     {
         PrepareForManualPreview(PlayheadSlider.Value * 1000.0);
         RequestStillPreview(PlayheadSlider.Value * 1000.0);
+        return Task.CompletedTask;
     }
 
     private async void OnCopyCurrentFrameClick(object sender, RoutedEventArgs e)
+        => await CopyCurrentFrameAsync();
+
+    private async Task CopyCurrentFrameAsync()
     {
         PreviewFrameResult? previewFrame = _latestPreviewFrame;
         if (previewFrame is null)
@@ -1295,6 +1312,9 @@ public sealed partial class ExportWindow : Window
     }
 
     private async void OnSaveReusablePresetClick(object sender, RoutedEventArgs e)
+        => await SaveReusablePresetAsync();
+
+    private async Task SaveReusablePresetAsync()
     {
         try
         {
@@ -1312,6 +1332,9 @@ public sealed partial class ExportWindow : Window
     }
 
     private void OnUpdateReusablePresetClick(object sender, RoutedEventArgs e)
+        => UpdateReusablePreset();
+
+    private void UpdateReusablePreset()
     {
         if (_selectedReusablePresetId is null)
             return;
@@ -1328,6 +1351,9 @@ public sealed partial class ExportWindow : Window
     }
 
     private async void OnDeleteReusablePresetClick(object sender, RoutedEventArgs e)
+        => await DeleteReusablePresetAsync();
+
+    private async Task DeleteReusablePresetAsync()
     {
         if (_selectedReusablePresetId is null)
             return;
@@ -1355,6 +1381,9 @@ public sealed partial class ExportWindow : Window
     }
 
     private async void OnImportReusablePresetClick(object sender, RoutedEventArgs e)
+        => await ImportReusablePresetAsync();
+
+    private async Task ImportReusablePresetAsync()
     {
         var picker = new FileOpenPicker();
         InitializePicker(picker);
@@ -1471,6 +1500,9 @@ public sealed partial class ExportWindow : Window
         => ApplyCustomCursorSelection(null);
 
     private async void OnExportReusablePresetClick(object sender, RoutedEventArgs e)
+        => await ExportReusablePresetAsync();
+
+    private async Task ExportReusablePresetAsync()
     {
         if (_selectedReusablePresetId is null)
             return;
@@ -1507,6 +1539,9 @@ public sealed partial class ExportWindow : Window
     }
 
     private void OnOpenPresetFolderClick(object sender, RoutedEventArgs e)
+        => OpenReusablePresetFolder();
+
+    private void OpenReusablePresetFolder()
     {
         try
         {
@@ -1522,6 +1557,185 @@ public sealed partial class ExportWindow : Window
         {
             SetReusablePresetStatus($"Could not open preset folder: {ex.Message}");
         }
+    }
+
+    private async Task ShowCommandPaletteAsync()
+    {
+        if (_commandPaletteDialog?.IsOpen == true)
+        {
+            _commandPaletteDialog.RefreshItems();
+            return;
+        }
+
+        _commandPaletteDialog = new CommandPaletteDialog(
+            "Quick Actions",
+            BuildCommandPaletteItems);
+        _commandPaletteDialog.Closed += OnCommandPaletteClosed;
+        await _commandPaletteDialog.ShowPaletteAsync(RootGrid.XamlRoot);
+    }
+
+    private void OnCommandPaletteClosed(ContentDialog sender, ContentDialogClosedEventArgs args)
+    {
+        if (_commandPaletteDialog is not null)
+            _commandPaletteDialog.Closed -= OnCommandPaletteClosed;
+
+        _commandPaletteDialog = null;
+    }
+
+    private void RefreshCommandPaletteIfOpen()
+        => _commandPaletteDialog?.RefreshItems();
+
+    private IReadOnlyList<CommandPaletteItem> BuildCommandPaletteItems()
+    {
+        bool canPreview = _sessionLoadError is null && _sessionData is not null && !_isExporting;
+        bool canCopyFrame = _latestPreviewFrame is not null;
+        bool hasSelectedPreset = _selectedReusablePresetId is not null;
+        bool hasMainWindow = App.MainWindowInstance is not null;
+
+        return
+        [
+            new CommandPaletteItem
+            {
+                Id = "preview.play-pause",
+                Title = _isPreviewPlaying ? "Pause Preview" : "Play Preview",
+                Subtitle = "Toggle preview playback for the current session.",
+                Group = "Preview",
+                Keywords = "preview play pause playback audio waveform",
+                IsEnabled = canPreview,
+                DisabledReason = BuildPreviewUnavailableReason(),
+                ExecuteAsync = () =>
+                {
+                    TogglePreviewPlayback();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "preview.here",
+                Title = "Preview Here",
+                Subtitle = "Render a still preview at the current playhead.",
+                Group = "Preview",
+                Keywords = "preview render frame current playhead",
+                IsEnabled = canPreview,
+                DisabledReason = BuildPreviewUnavailableReason(),
+                ExecuteAsync = PreviewHereAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "preview.copy-frame",
+                Title = "Copy Current Frame",
+                Subtitle = "Copy the latest rendered preview frame to the clipboard.",
+                Group = "Preview",
+                Keywords = "copy current frame image clipboard screenshot",
+                IsEnabled = canCopyFrame,
+                DisabledReason = canPreview
+                    ? "Generate a preview frame first."
+                    : BuildPreviewUnavailableReason(),
+                ExecuteAsync = CopyCurrentFrameAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "preset.save",
+                Title = "Save Reusable Preset",
+                Subtitle = "Create a reusable export preset from the current settings.",
+                Group = "Presets",
+                Keywords = "preset save reusable export settings",
+                IsEnabled = true,
+                DisabledReason = null,
+                ExecuteAsync = SaveReusablePresetAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "preset.update",
+                Title = "Update Selected Preset",
+                Subtitle = "Overwrite the selected reusable preset with the current settings.",
+                Group = "Presets",
+                Keywords = "preset update selected reusable export settings",
+                IsEnabled = hasSelectedPreset && _isReusablePresetDirty,
+                DisabledReason = !hasSelectedPreset
+                    ? "Select a reusable preset first."
+                    : "The selected preset already matches the current settings.",
+                ExecuteAsync = () =>
+                {
+                    UpdateReusablePreset();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "preset.delete",
+                Title = "Delete Selected Preset",
+                Subtitle = "Remove the selected reusable preset.",
+                Group = "Presets",
+                Keywords = "preset delete selected reusable export settings",
+                IsEnabled = hasSelectedPreset,
+                DisabledReason = hasSelectedPreset ? null : "Select a reusable preset first.",
+                ExecuteAsync = DeleteReusablePresetAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "preset.import",
+                Title = "Import Preset",
+                Subtitle = "Import a reusable preset from a JSON file.",
+                Group = "Presets",
+                Keywords = "preset import json reusable settings",
+                IsEnabled = true,
+                DisabledReason = null,
+                ExecuteAsync = ImportReusablePresetAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "preset.export",
+                Title = "Export Selected Preset",
+                Subtitle = "Write the selected reusable preset to a JSON file.",
+                Group = "Presets",
+                Keywords = "preset export json reusable settings",
+                IsEnabled = hasSelectedPreset,
+                DisabledReason = hasSelectedPreset ? null : "Select a reusable preset first.",
+                ExecuteAsync = ExportReusablePresetAsync,
+            },
+            new CommandPaletteItem
+            {
+                Id = "preset.folder",
+                Title = "Open Preset Folder",
+                Subtitle = "Reveal the reusable preset directory in Explorer.",
+                Group = "Presets",
+                Keywords = "preset folder explorer reusable settings",
+                IsEnabled = true,
+                DisabledReason = null,
+                ExecuteAsync = () =>
+                {
+                    OpenReusablePresetFolder();
+                    return Task.CompletedTask;
+                },
+            },
+            new CommandPaletteItem
+            {
+                Id = "app.show-main",
+                Title = "Show Main Window",
+                Subtitle = "Bring the main ScreenStudio window to the foreground.",
+                Group = "Application",
+                Keywords = "show main window restore shell tray",
+                IsEnabled = hasMainWindow,
+                DisabledReason = hasMainWindow ? null : "The main window is unavailable.",
+                ExecuteAsync = () =>
+                {
+                    App.MainWindowInstance?.RestoreAndActivateFromShell();
+                    return Task.CompletedTask;
+                },
+            },
+        ];
+    }
+
+    private string BuildPreviewUnavailableReason()
+    {
+        if (_isExporting)
+            return "Wait for the active export to finish.";
+
+        if (!string.IsNullOrWhiteSpace(_sessionLoadError))
+            return $"Session load failed: {_sessionLoadError}";
+
+        return "The session preview is unavailable.";
     }
 
     // ── Preview generation ────────────────────────────────────────────────────
@@ -2487,7 +2701,10 @@ public sealed partial class ExportWindow : Window
     }
 
     private void UpdatePlaybackUiState()
-        => PlayPauseButton.Content = _isPreviewPlaying ? "Pause" : "Play";
+    {
+        PlayPauseButton.Content = _isPreviewPlaying ? "Pause" : "Play";
+        RefreshCommandPaletteIfOpen();
+    }
 
     private void PrepareForManualPreview(double targetEditedMs)
     {
@@ -4721,6 +4938,7 @@ public sealed partial class ExportWindow : Window
         UpdateCropOverlay();
         UpdateOutputSummary();
         UpdateReusablePresetUiState();
+        RefreshCommandPaletteIfOpen();
     }
 
     private void UpdateOutputSummary()
@@ -4797,6 +5015,7 @@ public sealed partial class ExportWindow : Window
         ReusablePresetDirtyText.Visibility = hasSelectedPreset && _isReusablePresetDirty
             ? Visibility.Visible
             : Visibility.Collapsed;
+        RefreshCommandPaletteIfOpen();
     }
 
     private void SetReusablePresetStatus(string? status)
