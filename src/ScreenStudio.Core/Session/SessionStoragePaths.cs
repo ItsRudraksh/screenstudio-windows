@@ -5,6 +5,8 @@ public static class SessionStoragePaths
     public const string DefaultRootFolderName = "ScreenStudio";
     public const string ScreenVideoFileName = "screen.mp4";
     public const string SessionMetadataFileName = "session_metadata.json";
+    public const string SessionCapabilitiesFileName = "session_capabilities.json";
+    public const string MediaSourcesFileName = "media_sources.json";
     public const string RecordingLifecycleFileName = "recording_lifecycle.json";
     public const string WebcamVideoFileName = "webcam.mp4";
     public const string SystemAudioFileName = "system_audio.wav";
@@ -38,6 +40,8 @@ public static class SessionStoragePaths
     {
         return string.Equals(fileName, ScreenVideoFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SessionMetadataFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, SessionCapabilitiesFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, MediaSourcesFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, RecordingLifecycleFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, WebcamVideoFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SystemAudioFileName, StringComparison.OrdinalIgnoreCase)

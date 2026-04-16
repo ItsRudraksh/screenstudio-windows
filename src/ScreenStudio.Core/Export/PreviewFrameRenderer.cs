@@ -60,7 +60,10 @@ public static class PreviewFrameRenderer
 
         ReadOnlySpan<byte> webcamFrame = ReadOnlySpan<byte>.Empty;
         FFmpegFrameReader? webcamReader = null;
-        if (settings.WebcamPipEnabled && session.WebcamVideoPath is not null && meta.WebcamCaptured)
+        if (settings.WebcamPipEnabled
+            && session.Capabilities.SupportsContinuousWebcamVideo
+            && session.WebcamVideoPath is not null
+            && meta.WebcamCaptured)
         {
             int webcamWidth = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
             int webcamHeight = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;

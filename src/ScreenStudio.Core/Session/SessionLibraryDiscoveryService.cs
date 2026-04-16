@@ -75,11 +75,20 @@ public sealed class SessionLibraryDiscoveryService
         if (!ContainsKnownSessionArtifacts(filePaths))
             return null;
 
-        string screenVideoPath = Path.Combine(sessionDir, SessionStoragePaths.ScreenVideoFileName);
         string metadataPath = Path.Combine(sessionDir, SessionStoragePaths.SessionMetadataFileName);
-        bool hasVideo = File.Exists(screenVideoPath);
         bool hasMetadata = File.Exists(metadataPath);
         bool hasLifecycleMarker = LifecycleMarkerStore.Exists(sessionDir);
+        ResolvedSessionMedia? media = null;
+        bool mediaUnreadable = false;
+
+        try
+        {
+            media = SessionMediaSourceResolver.Resolve(sessionDir);
+        }
+        catch
+        {
+            mediaUnreadable = true;
+        }
 
         SessionMetadata? metadata = null;
         bool metadataUnreadable = false;
@@ -110,13 +119,14 @@ public sealed class SessionLibraryDiscoveryService
             }
         }
 
-        var status = ResolveStatus(hasVideo, metadata, metadataUnreadable, lifecycleMarkerUnreadable);
+        bool hasVideo = media?.HasOpenablePrimaryVideo == true;
+        var status = ResolveStatus(hasVideo, metadata, metadataUnreadable, lifecycleMarkerUnreadable, mediaUnreadable);
         return new SessionLibraryEntry
         {
             SessionDir = sessionDir,
             SessionId = Path.GetFileName(sessionDir),
             Status = status,
-            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable, lifecycleMarker, lifecycleMarkerUnreadable),
+            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable, lifecycleMarker, lifecycleMarkerUnreadable, mediaUnreadable),
             SortTimestampUtc = metadata?.StartTimeUtc.ToUniversalTime()
                 ?? lifecycleMarker?.RecordingStartTimeUtc?.ToUniversalTime()
                 ?? lifecycleMarker?.UpdatedUtc.ToUniversalTime()
@@ -126,9 +136,9 @@ public sealed class SessionLibraryDiscoveryService
             Width = metadata?.Width,
             Height = metadata?.Height,
             TargetFps = metadata?.TargetFps,
-            HasSystemAudio = metadata?.SystemAudioCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.SystemAudioFileName)),
-            HasMicAudio = metadata?.MicAudioCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.MicAudioFileName)),
-            HasWebcam = metadata?.WebcamCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.WebcamVideoFileName)),
+            HasSystemAudio = media?.SystemAudioSource?.Exists ?? metadata?.SystemAudioCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.SystemAudioFileName)),
+            HasMicAudio = media?.MicrophoneAudioSource?.Exists ?? metadata?.MicAudioCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.MicAudioFileName)),
+            HasWebcam = media?.WebcamSource?.Exists ?? metadata?.WebcamCaptured ?? File.Exists(Path.Combine(sessionDir, SessionStoragePaths.WebcamVideoFileName)),
             HasReusableSettings = TryHasReusableSettings(sessionDir),
             ThumbnailPath = File.Exists(SessionStoragePaths.GetLibraryThumbnailPath(sessionDir))
                 ? SessionStoragePaths.GetLibraryThumbnailPath(sessionDir)
@@ -141,12 +151,13 @@ public sealed class SessionLibraryDiscoveryService
         bool hasVideo,
         SessionMetadata? metadata,
         bool metadataUnreadable,
-        bool lifecycleMarkerUnreadable)
+        bool lifecycleMarkerUnreadable,
+        bool mediaUnreadable)
     {
         if (hasVideo && metadata is not null)
             return SessionLibraryEntryStatus.Valid;
 
-        if (metadataUnreadable || lifecycleMarkerUnreadable)
+        if (metadataUnreadable || lifecycleMarkerUnreadable || mediaUnreadable)
             return SessionLibraryEntryStatus.Corrupt;
 
         return SessionLibraryEntryStatus.Incomplete;
@@ -158,13 +169,15 @@ public sealed class SessionLibraryDiscoveryService
         bool hasMetadata,
         bool metadataUnreadable,
         RecordingLifecycleMarker? lifecycleMarker,
-        bool lifecycleMarkerUnreadable)
+        bool lifecycleMarkerUnreadable,
+        bool mediaUnreadable)
     {
         return status switch
         {
             SessionLibraryEntryStatus.Valid => "Ready to open.",
             SessionLibraryEntryStatus.Corrupt when metadataUnreadable => "session_metadata.json could not be read.",
             SessionLibraryEntryStatus.Corrupt when lifecycleMarkerUnreadable => "recording_lifecycle.json could not be read.",
+            SessionLibraryEntryStatus.Corrupt when mediaUnreadable => "Session media manifest could not be read.",
             SessionLibraryEntryStatus.Incomplete when lifecycleMarker is not null => BuildInterruptedStatusDetail(lifecycleMarker.State, hasVideo, hasMetadata),
             SessionLibraryEntryStatus.Incomplete when !hasVideo && !hasMetadata => "Missing screen.mp4 and session metadata.",
             SessionLibraryEntryStatus.Incomplete when !hasVideo => "Missing screen.mp4.",

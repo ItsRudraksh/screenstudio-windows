@@ -120,6 +120,43 @@ public sealed class SessionLoaderTests
         Assert.False(loaded.Metadata.KeyboardTypingTelemetryCaptured);
     }
 
+    [Fact]
+    public void Load_UsesManifestBackedPrimaryVideo_WhenLegacyScreenFileIsAbsent()
+    {
+        using var temp = new TemporarySessionDirectory();
+        File.WriteAllBytes(Path.Combine(temp.Path, "imported.mp4"), Array.Empty<byte>());
+        File.WriteAllText(
+            Path.Combine(temp.Path, "session_metadata.json"),
+            JsonSerializer.Serialize(new SessionMetadata
+            {
+                Width = 1920,
+                Height = 1080,
+                TargetFps = 60,
+                DurationMs = 1000,
+                TotalFrames = 60,
+            }, JsonOptions));
+
+        var mediaSources = new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                SessionMediaSourceResolver.CreateSingleSegmentSource(
+                    "imported-screen",
+                    SessionMediaSourceResolver.ScreenRole,
+                    SessionMediaSourceResolver.ImportedOrigin,
+                    "imported.mp4"),
+            ],
+        };
+        mediaSources.Save(temp.Path);
+        SessionMediaSourceResolver.CreateCapabilityDocument(mediaSources).Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.Equal(Path.Combine(temp.Path, "imported.mp4"), loaded.ScreenVideoPath);
+        Assert.True(loaded.Capabilities.HasMediaSourceManifest);
+        Assert.True(loaded.Capabilities.HasImportedMedia);
+    }
+
     private static void WriteSessionSkeleton(string sessionDir)
     {
         File.WriteAllBytes(Path.Combine(sessionDir, "screen.mp4"), Array.Empty<byte>());

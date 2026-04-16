@@ -254,6 +254,23 @@ public class ExportAudioPlanBuilderTests
             SystemAudioPath = systemAudioPath,
             MicAudioPath = micAudioPath,
             WebcamVideoPath = null,
+            Media = new ResolvedSessionMedia
+            {
+                SessionDir = "session",
+                Capabilities = new ResolvedSessionCapabilities
+                {
+                    SupportsContinuousPrimaryVideo = true,
+                    SupportsContinuousSystemAudio = systemAudioPath is not null,
+                    SupportsContinuousMicAudio = micAudioPath is not null,
+                },
+                Sources = Array.Empty<ResolvedSessionMediaSource>(),
+            },
+            Capabilities = new ResolvedSessionCapabilities
+            {
+                SupportsContinuousPrimaryVideo = true,
+                SupportsContinuousSystemAudio = systemAudioPath is not null,
+                SupportsContinuousMicAudio = micAudioPath is not null,
+            },
             Metadata = new SessionMetadata
             {
                 DurationMs = 5_000,

@@ -146,6 +146,35 @@ public sealed class SessionLibraryDiscoveryServiceTests
     }
 
     [Fact]
+    public void Discover_ReturnsValidEntry_ForManifestBackedImportedPrimaryVideo()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        File.WriteAllBytes(Path.Combine(sessionDir, "imported.mp4"), Array.Empty<byte>());
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 4_000, width: 1920, height: 1080);
+
+        var mediaSources = new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                SessionMediaSourceResolver.CreateSingleSegmentSource(
+                    "imported-screen",
+                    SessionMediaSourceResolver.ScreenRole,
+                    SessionMediaSourceResolver.ImportedOrigin,
+                    "imported.mp4"),
+            ],
+        };
+        mediaSources.Save(sessionDir);
+        SessionMediaSourceResolver.CreateCapabilityDocument(mediaSources).Save(sessionDir);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Valid, entry.Status);
+        Assert.True(entry.CanOpen);
+    }
+
+    [Fact]
     public void IsSessionDirectoryOpenable_ReturnsTrue_ForValidSession()
     {
         using var temp = new TemporaryDirectory();

@@ -14,6 +14,8 @@ public sealed class RecordingSessionData
     public required string? SystemAudioPath { get; init; }
     public required string? MicAudioPath { get; init; }
     public required string? WebcamVideoPath { get; init; }
+    public required ResolvedSessionMedia Media { get; init; }
+    public required ResolvedSessionCapabilities Capabilities { get; init; }
     public required SessionMetadata Metadata { get; init; }
     public required ExportSettings? InitialExportSettings { get; init; }
     public required RecordingRegionContract? RecordingRegion { get; init; }
@@ -54,11 +56,6 @@ public static class SessionLoader
         if (!Directory.Exists(sessionDir))
             throw new DirectoryNotFoundException($"Session directory not found: {sessionDir}");
 
-        string videoPath = Path.Combine(sessionDir, "screen.mp4");
-        if (!File.Exists(videoPath))
-            throw new FileNotFoundException(
-                $"screen.mp4 not found in session directory: {sessionDir}", videoPath);
-
         string metaPath = Path.Combine(sessionDir, "session_metadata.json");
         if (!File.Exists(metaPath))
             throw new FileNotFoundException(
@@ -68,10 +65,12 @@ public static class SessionLoader
             File.ReadAllText(metaPath), JsonOptions)
             ?? throw new InvalidDataException("Failed to deserialize session_metadata.json");
 
-        // Optional audio
-        string? systemAudioPath = TryGetFile(sessionDir, "system_audio.wav");
-        string? micAudioPath    = TryGetFile(sessionDir, "mic_audio.wav");
-        string? webcamVideoPath = TryGetFile(sessionDir, "webcam.mp4");
+        ResolvedSessionMedia media = SessionMediaSourceResolver.Resolve(sessionDir);
+        string screenVideoPath = RequirePrimaryVideoPath(sessionDir, media);
+        string? webcamVideoPath = TryGetContinuousPath(media.WebcamSource);
+        string? systemAudioPath = TryGetContinuousPath(media.SystemAudioSource);
+        string? micAudioPath = TryGetContinuousPath(media.MicrophoneAudioSource);
+
         SessionProjectSettingsDocument? projectSettings = TryLoadSessionProjectSettings(sessionDir);
         TimelineEditDocument timelineEdits = TimelineEditDocument.LoadOrDefault(sessionDir, metadata.DurationMs);
         double editedDurationMs = TimelineValidator.Compile(timelineEdits).EditedDurationMs;
@@ -92,10 +91,12 @@ public static class SessionLoader
         return new RecordingSessionData
         {
             SessionDir = sessionDir,
-            ScreenVideoPath = videoPath,
+            ScreenVideoPath = screenVideoPath,
             SystemAudioPath = systemAudioPath,
             MicAudioPath    = micAudioPath,
             WebcamVideoPath = webcamVideoPath,
+            Media = media,
+            Capabilities = media.Capabilities,
             Metadata        = metadata,
             InitialExportSettings = projectSettings?.InitialExportSettings.Clone(),
             RecordingRegion = projectSettings?.RecordingRegion?.Clone(),
@@ -110,10 +111,21 @@ public static class SessionLoader
         };
     }
 
-    private static string? TryGetFile(string dir, string filename)
+    private static string RequirePrimaryVideoPath(string sessionDir, ResolvedSessionMedia media)
     {
-        string path = Path.Combine(dir, filename);
-        return File.Exists(path) ? path : null;
+        if (media.PrimaryScreenSource?.TryGetContinuousPath(out string? videoPath) == true && videoPath is not null)
+            return videoPath;
+
+        throw new FileNotFoundException(
+            $"No continuous primary screen source is available for session: {sessionDir}",
+            Path.Combine(sessionDir, SessionStoragePaths.ScreenVideoFileName));
+    }
+
+    private static string? TryGetContinuousPath(ResolvedSessionMediaSource? source)
+    {
+        return source?.TryGetContinuousPath(out string? fullPath) == true
+            ? fullPath
+            : null;
     }
 
     private static SessionProjectSettingsDocument? TryLoadSessionProjectSettings(string sessionDir)

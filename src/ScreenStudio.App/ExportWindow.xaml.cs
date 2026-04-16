@@ -219,7 +219,7 @@ public sealed partial class ExportWindow : Window
         {
             _sessionData = SessionLoader.Load(_sessionDir);
             _currentSettings = _sessionData.InitialExportSettings?.Clone() ?? new ExportSettings();
-            if (_sessionData.WebcamVideoPath != null && _sessionData.Metadata.WebcamCaptured)
+            if (_sessionData.Capabilities.SupportsContinuousWebcamVideo && _sessionData.Metadata.WebcamCaptured)
             {
                 WebcamPipSection.Visibility = Visibility.Visible;
                 WebcamLayoutTimelineSection.Visibility = Visibility.Visible;
@@ -2596,8 +2596,8 @@ public sealed partial class ExportWindow : Window
 
     private void RefreshAudioUi()
     {
-        bool hasSystemAudio = _sessionData?.SystemAudioPath is not null;
-        bool hasMicAudio = _sessionData?.MicAudioPath is not null;
+        bool hasSystemAudio = _sessionData?.Capabilities.SupportsContinuousSystemAudio == true;
+        bool hasMicAudio = _sessionData?.Capabilities.SupportsContinuousMicAudio == true;
 
         bool previousSyncState = _isSyncingSettingsUi;
         _isSyncingSettingsUi = true;
@@ -4881,10 +4881,11 @@ public sealed partial class ExportWindow : Window
     }
 
     private bool HasWebcamLayoutAuthoring
-        => _sessionData?.WebcamVideoPath is not null && _sessionData.Metadata.WebcamCaptured;
+        => _sessionData?.Capabilities.SupportsContinuousWebcamVideo == true && _sessionData.Metadata.WebcamCaptured;
 
     private bool HasSegmentVolumeAuthoring
-        => _sessionData?.SystemAudioPath is not null || _sessionData?.MicAudioPath is not null;
+        => _sessionData?.Capabilities.SupportsContinuousSystemAudio == true
+            || _sessionData?.Capabilities.SupportsContinuousMicAudio == true;
 
     private WebcamLayoutEvent? FindEnabledWebcamLayoutEventContaining(double timestampMs)
         => _sessionData?.WebcamLayout.Events.FirstOrDefault(webcamEvent =>

@@ -84,7 +84,10 @@ public sealed class PreviewPlaybackSession : IDisposable
             _metadata.Width,
             _metadata.Height);
 
-        if (_settings.WebcamPipEnabled && session.WebcamVideoPath is not null && _metadata.WebcamCaptured)
+        if (_settings.WebcamPipEnabled
+            && session.Capabilities.SupportsContinuousWebcamVideo
+            && session.WebcamVideoPath is not null
+            && _metadata.WebcamCaptured)
         {
             int webcamWidth = _metadata.WebcamWidth > 0 ? _metadata.WebcamWidth : 640;
             int webcamHeight = _metadata.WebcamHeight > 0 ? _metadata.WebcamHeight : 480;

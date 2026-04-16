@@ -284,6 +284,17 @@ public sealed class RecordingSession : IDisposable
                 WebcamStartOffsetTicks       = _webcam?.StartOffsetTicks ?? 0,
             });
 
+        var mediaSources = SessionMediaSourceResolver.CreateRecordedSessionDocument(
+            includeWebcam: _webcam is not null,
+            includeSystemAudio: _systemAudioCaptured,
+            includeMicAudio: _micAudioCaptured);
+        writer.WriteMediaSources(
+            Path.Combine(_outputDir, SessionStoragePaths.MediaSourcesFileName),
+            mediaSources);
+        writer.WriteSessionCapabilities(
+            Path.Combine(_outputDir, SessionStoragePaths.SessionCapabilitiesFileName),
+            SessionMediaSourceResolver.CreateCapabilityDocument(mediaSources));
+
         IsRecording = false;
         _lifecycleMarkerStore.Delete(_outputDir);
     }

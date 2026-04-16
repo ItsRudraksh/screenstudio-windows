@@ -88,4 +88,14 @@ public sealed class SessionOutputWriter
     {
         File.WriteAllText(path, JsonSerializer.Serialize(metadata, JsonOptions));
     }
+
+    public void WriteSessionCapabilities(string path, SessionCapabilitiesDocument capabilities)
+    {
+        File.WriteAllText(path, JsonSerializer.Serialize(capabilities, JsonOptions));
+    }
+
+    public void WriteMediaSources(string path, SessionMediaSourcesDocument mediaSources)
+    {
+        File.WriteAllText(path, JsonSerializer.Serialize(mediaSources, JsonOptions));
+    }
 }

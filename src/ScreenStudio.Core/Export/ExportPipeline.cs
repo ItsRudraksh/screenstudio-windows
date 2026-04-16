@@ -275,6 +275,7 @@ public sealed class ExportPipeline
         }
 
         bool hasWebcam = settings.WebcamPipEnabled
+            && session.Capabilities.SupportsContinuousWebcamVideo
             && session.WebcamVideoPath != null
             && meta.WebcamCaptured;
 
