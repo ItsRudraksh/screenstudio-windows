@@ -1,0 +1,82 @@
+<Window
+    x:Class="ScreenStudio.App.RegionPickerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Region Picker">
+
+    <Grid x:Name="RootGrid"
+          Background="#66000000"
+          KeyDown="OnRootKeyDown">
+        <Canvas x:Name="SelectionCanvas"
+                Background="Transparent"
+                PointerPressed="OnSelectionCanvasPointerPressed"
+                PointerMoved="OnSelectionCanvasPointerMoved"
+                PointerReleased="OnSelectionCanvasPointerReleased"
+                PointerCaptureLost="OnSelectionCanvasPointerCaptureLost">
+            <Rectangle x:Name="TargetDisplayOutline"
+                       Stroke="#CCFFFFFF"
+                       StrokeThickness="2"
+                       RadiusX="8"
+                       RadiusY="8"
+                       Fill="#11000000" />
+            <Border x:Name="SelectionBorder"
+                    Visibility="Collapsed"
+                    BorderBrush="#FFF97316"
+                    BorderThickness="3"
+                    Background="#22F97316"
+                    CornerRadius="8" />
+        </Canvas>
+
+        <Border HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="0,24,0,0"
+                Padding="16,12"
+                CornerRadius="10"
+                Background="#CC111111">
+            <StackPanel Spacing="6">
+                <TextBlock x:Name="InstructionTitleText"
+                           Text="Choose a recording region"
+                           Foreground="White"
+                           FontSize="18"
+                           FontWeight="SemiBold"
+                           TextAlignment="Center" />
+                <TextBlock x:Name="InstructionBodyText"
+                           Text="Drag on the highlighted display to select the region. Press Enter to confirm or Esc to cancel."
+                           Foreground="#FFF3F4F6"
+                           FontSize="12"
+                           TextAlignment="Center"
+                           TextWrapping="WrapWholeWords"
+                           MaxWidth="560" />
+            </StackPanel>
+        </Border>
+
+        <Border HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Margin="0,0,0,24"
+                Padding="16,12"
+                CornerRadius="10"
+                Background="#CC111111">
+            <StackPanel Spacing="10">
+                <TextBlock x:Name="SelectionSummaryText"
+                           Text="No region selected yet."
+                           Foreground="#FFF3F4F6"
+                           FontSize="12"
+                           TextAlignment="Center" />
+                <StackPanel Orientation="Horizontal"
+                            HorizontalAlignment="Center"
+                            Spacing="12">
+                    <Button x:Name="ConfirmButton"
+                            Content="Confirm"
+                            IsEnabled="False"
+                            Click="OnConfirmClick" />
+                    <Button x:Name="RetryButton"
+                            Content="Retry"
+                            IsEnabled="False"
+                            Click="OnRetryClick" />
+                    <Button Content="Cancel"
+                            Click="OnCancelClick" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

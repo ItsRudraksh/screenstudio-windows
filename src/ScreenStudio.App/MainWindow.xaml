@@ -126,18 +126,18 @@
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="Partial Area"
+                            <TextBlock Text="Region Recording"
                                        FontWeight="SemiBold" />
 
                             <StackPanel Orientation="Horizontal"
                                         Spacing="12"
                                         VerticalAlignment="Center">
                                 <ToggleSwitch x:Name="PartialRecordingAreaToggle"
-                                              Header="Record selected area"
+                                              Header="Enable region mode"
                                               Toggled="OnPartialRecordingAreaToggled" />
 
                                 <Button x:Name="SelectRecordingAreaButton"
-                                        Content="Select Area"
+                                        Content="Choose Region"
                                         IsEnabled="False"
                                         Click="OnSelectRecordingAreaClick" />
 
@@ -223,11 +223,7 @@
 
                     <Canvas x:Name="RecordingRegionOverlayCanvas"
                             Background="Transparent"
-                            Visibility="Collapsed"
-                            PointerPressed="OnRecordingRegionOverlayPointerPressed"
-                            PointerMoved="OnRecordingRegionOverlayPointerMoved"
-                            PointerReleased="OnRecordingRegionOverlayPointerReleased"
-                            PointerCaptureLost="OnRecordingRegionOverlayPointerCaptureLost">
+                            Visibility="Collapsed">
                         <Border x:Name="RecordingRegionOverlayBorder"
                                 Width="0"
                                 Height="0"

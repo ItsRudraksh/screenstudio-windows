@@ -20,6 +20,7 @@ public sealed class RecordingSessionData
     public required SessionMetadata Metadata { get; init; }
     public required ExportSettings? InitialExportSettings { get; init; }
     public required RecordingRegionContract? RecordingRegion { get; init; }
+    public required RecordingCaptureIntentContract? RecordingCaptureIntent { get; init; }
     public required TimelineEditDocument TimelineEdits { get; set; }
     public required ManualZoomDocument ManualZoom { get; set; }
     public required WebcamLayoutDocument WebcamLayout { get; set; }
@@ -103,6 +104,7 @@ public static class SessionLoader
             Metadata        = metadata,
             InitialExportSettings = projectSettings?.InitialExportSettings.Clone(),
             RecordingRegion = projectSettings?.RecordingRegion?.Clone(),
+            RecordingCaptureIntent = projectSettings?.RecordingCaptureIntent?.Clone(),
             TimelineEdits = timelineEdits,
             ManualZoom = manualZoom,
             WebcamLayout = webcamLayout,

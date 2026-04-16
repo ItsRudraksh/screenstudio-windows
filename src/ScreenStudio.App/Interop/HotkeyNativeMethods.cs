@@ -17,6 +17,7 @@ internal static class HotkeyNativeMethods
 
     internal const int SW_HIDE = 0;
     internal const int SW_SHOW = 5;
+    internal const int SW_MINIMIZE = 6;
     internal const int SW_RESTORE = 9;
 
     internal static readonly nint ICON_SMALL = 0;

@@ -15,6 +15,7 @@ public sealed class RecordingRuntimeDocument
     public const string CurrentRuntimeGeneration = "v2";
     public const string SingleSpanTimelineModel = "single-span";
     public const string DisplayCaptureMode = "display";
+    public const string RegionCaptureMode = "region";
     public const string PendingFinalizeState = "pending";
     public const string FinalizedFinalizeState = "finalized";
 
@@ -25,6 +26,10 @@ public sealed class RecordingRuntimeDocument
     public string TimelineModel { get; init; } = SingleSpanTimelineModel;
 
     public string CaptureMode { get; init; } = DisplayCaptureMode;
+
+    public string? RequestedCaptureMode { get; init; }
+
+    public bool? SelectedRegionAppliedToPrimaryMedia { get; init; }
 
     public string FinalizeState { get; init; } = PendingFinalizeState;
 
@@ -71,6 +76,12 @@ public sealed class RecordingRuntimeDocument
         if (!string.Equals(document.CaptureMode, DisplayCaptureMode, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unsupported recording capture mode '{document.CaptureMode}'.");
 
+        if (!string.IsNullOrWhiteSpace(document.RequestedCaptureMode)
+            && !string.Equals(document.RequestedCaptureMode, RegionCaptureMode, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"Unsupported recording requested capture mode '{document.RequestedCaptureMode}'.");
+        }
+
         bool isPending = string.Equals(document.FinalizeState, PendingFinalizeState, StringComparison.OrdinalIgnoreCase);
         bool isFinalized = string.Equals(document.FinalizeState, FinalizedFinalizeState, StringComparison.OrdinalIgnoreCase);
         if (!isPending && !isFinalized)
@@ -89,6 +100,10 @@ public sealed class RecordingRuntimeDocument
             RuntimeGeneration = CurrentRuntimeGeneration,
             TimelineModel = SingleSpanTimelineModel,
             CaptureMode = DisplayCaptureMode,
+            RequestedCaptureMode = string.Equals(document.RequestedCaptureMode, RegionCaptureMode, StringComparison.OrdinalIgnoreCase)
+                ? RegionCaptureMode
+                : null,
+            SelectedRegionAppliedToPrimaryMedia = document.SelectedRegionAppliedToPrimaryMedia,
             FinalizeState = isFinalized ? FinalizedFinalizeState : PendingFinalizeState,
             Spans = spans,
         };

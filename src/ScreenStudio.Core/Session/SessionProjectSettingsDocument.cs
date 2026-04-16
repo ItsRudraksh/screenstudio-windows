@@ -20,6 +20,8 @@ public sealed class SessionProjectSettingsDocument
 
     public RecordingRegionContract? RecordingRegion { get; init; }
 
+    public RecordingCaptureIntentContract? RecordingCaptureIntent { get; init; }
+
     public static string GetPath(string sessionDir) => Path.Combine(sessionDir, SessionStoragePaths.InitialExportSettingsFileName);
 
     public static SessionProjectSettingsDocument Load(string path)
@@ -60,6 +62,7 @@ public sealed class SessionProjectSettingsDocument
             SchemaVersion = document.SchemaVersion,
             InitialExportSettings = document.InitialExportSettings.Clone(),
             RecordingRegion = ValidateRecordingRegion(document.RecordingRegion),
+            RecordingCaptureIntent = ValidateRecordingCaptureIntent(document.RecordingCaptureIntent),
         };
     }
 
@@ -70,5 +73,14 @@ public sealed class SessionProjectSettingsDocument
 
         region.Validate();
         return region.Clone();
+    }
+
+    private static RecordingCaptureIntentContract? ValidateRecordingCaptureIntent(RecordingCaptureIntentContract? intent)
+    {
+        if (intent is null)
+            return null;
+
+        intent.Validate();
+        return intent.Clone();
     }
 }

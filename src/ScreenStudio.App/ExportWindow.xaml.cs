@@ -4464,7 +4464,22 @@ public sealed partial class ExportWindow : Window
 
     private void UpdateRecordedAreaPresetNote()
     {
-        if (_sessionData?.RecordingRegion is null)
+        if (_sessionData is null)
+        {
+            RecordedAreaPresetText.Text = string.Empty;
+            RecordedAreaPresetText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (_sessionData.RecordingCaptureIntent is not null && _sessionData.RecordingRegion is not null)
+        {
+            RecordedAreaPresetText.Text =
+                $"Region-mode preset: {_sessionData.RecordingRegion.Left},{_sessionData.RecordingRegion.Top} - {_sessionData.RecordingRegion.Right},{_sessionData.RecordingRegion.Bottom} ({_sessionData.RecordingRegion.Width} x {_sessionData.RecordingRegion.Height}px). This build recorded the full display and seeded Crop from the selected region. Clear Crop to show the full recorded display.";
+            RecordedAreaPresetText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        if (_sessionData.RecordingRegion is null)
         {
             RecordedAreaPresetText.Text = string.Empty;
             RecordedAreaPresetText.Visibility = Visibility.Collapsed;

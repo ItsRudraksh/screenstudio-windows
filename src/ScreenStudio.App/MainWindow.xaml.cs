@@ -83,6 +83,7 @@ public sealed partial class MainWindow : Window
     private OutputRectF? _selectedRecordingRegionRect;
     private OutputRectF? _recordingRegionPreviewRect;
     private RecordingRegionContract? _recordingRegionContract;
+    private RecordingCaptureIntentContract? _recordingCaptureIntent;
     private Point _recordingRegionDragStartPoint;
     private GlobalHotkeySettings _globalHotkeySettings = GlobalHotkeySettings.CreateDefault();
     private SessionLibraryUiState _sessionLibraryUiState = new();
@@ -450,12 +451,20 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        RecordingRegionContract? recordingRegion = null;
+        RecordingCaptureIntentContract? recordingCaptureIntent = null;
         if (PartialRecordingAreaToggle.IsOn)
         {
-            ValidateRecordingRegionForSelectedTarget(showStatus: true);
-            if (_recordingRegionContract is null || !_selectedRecordingRegionRect.HasValue)
+            if (!TryResolveRecordingRegionSelectionForCurrentTarget(
+                    _recordingCaptureIntent,
+                    _recordingRegionContract,
+                    out recordingCaptureIntent,
+                    out recordingRegion,
+                    out OutputRectF? resolvedRegion,
+                    out bool selectionChanged,
+                    out string? failureMessage))
             {
-                _recordingStatusOverride = "Choose a partial recording area before starting recording.";
+                _recordingStatusOverride = failureMessage ?? "Choose a recording region before starting recording.";
                 if (trigger is RecordingTrigger.GlobalHotkey or RecordingTrigger.Tray)
                     RestoreAndActivateWindow();
 
@@ -463,6 +472,11 @@ public sealed partial class MainWindow : Window
                 RefreshWindowStatePresentation();
                 return;
             }
+
+            ApplyResolvedRecordingRegionSelection(recordingCaptureIntent, recordingRegion, resolvedRegion);
+
+            if (selectionChanged)
+                SetProjectSettingsStatus("Region selection was refreshed for the current display. This build still records the full display and seeds export crop from the selected region.");
         }
 
         _isStartingRecording = true;
@@ -485,9 +499,8 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            ExportSettings recordingSettings = BuildRecordingStartSettings();
-            RecordingRegionContract? recordingRegion = BuildRecordingRegionForSessionStart();
-            await _session.StartRecordingAsync(recordingSettings, recordingRegion);
+            ExportSettings recordingSettings = BuildRecordingStartSettings(recordingRegion);
+            await _session.StartRecordingAsync(recordingSettings, recordingRegion, recordingCaptureIntent);
             EnsureStatusTimerRunning();
 
             if (GetSelectedCameraId() is not null)
@@ -753,8 +766,8 @@ public sealed partial class MainWindow : Window
         };
 
         string formatLabel = _preRecordingSettings.OutputFormat == ExportFormat.Gif ? "GIF" : "MP4";
-        string partialAreaSuffix = PartialRecordingAreaToggle.IsOn && _recordingRegionContract is not null
-            ? " · Partial area"
+        string regionModeSuffix = PartialRecordingAreaToggle.IsOn && (_recordingCaptureIntent is not null || _recordingRegionContract is not null)
+            ? " · Region mode"
             : string.Empty;
 
         if (_selectedCaptureItem is not null)
@@ -766,7 +779,7 @@ public sealed partial class MainWindow : Window
                 sourceHeight: _selectedCaptureItem.Size.Height);
 
             ProjectSettingsSummaryText.Text =
-                $"{presetLabel} · {layoutLabel} · {plan.OutputWidth} x {plan.OutputHeight} · {formatLabel} · {plan.RenderFps} fps · {_preRecordingSettings.OutputBitrateMbps} Mbps{partialAreaSuffix}";
+                $"{presetLabel} · {layoutLabel} · {plan.OutputWidth} x {plan.OutputHeight} · {formatLabel} · {plan.RenderFps} fps · {_preRecordingSettings.OutputBitrateMbps} Mbps{regionModeSuffix}";
             return;
         }
 
@@ -781,7 +794,7 @@ public sealed partial class MainWindow : Window
                 : "Source fps";
 
         ProjectSettingsSummaryText.Text =
-            $"{presetLabel} · {layoutLabel} · {outputSize} · {formatLabel} · {fpsLabel} · {_preRecordingSettings.OutputBitrateMbps} Mbps{partialAreaSuffix}";
+            $"{presetLabel} · {layoutLabel} · {outputSize} · {formatLabel} · {fpsLabel} · {_preRecordingSettings.OutputBitrateMbps} Mbps{regionModeSuffix}";
     }
 
     private void SetProjectSettingsStatus(string? status)
@@ -813,21 +826,62 @@ public sealed partial class MainWindow : Window
         RefreshRecordingRegionUi();
     }
 
-    private void OnSelectRecordingAreaClick(object sender, RoutedEventArgs e)
+    private async void OnSelectRecordingAreaClick(object sender, RoutedEventArgs e)
     {
         if (!PartialRecordingAreaToggle.IsOn)
             return;
 
         if (_selectedCaptureItem is null)
         {
-            SetProjectSettingsStatus("Pick a capture target before selecting a partial area.");
+            SetProjectSettingsStatus("Pick a capture target before choosing a recording region.");
             RefreshRecordingRegionUi();
             return;
         }
 
-        _isRecordingRegionSelectionArmed = true;
-        _isRecordingRegionDragging = false;
-        _recordingRegionPreviewRect = null;
+        if (!DisplayMonitorCatalog.TryResolveForCaptureItem(_selectedCaptureItem, out DisplayMonitorSnapshot targetDisplay))
+        {
+            SetProjectSettingsStatus("Could not resolve the selected display for region mode. Pick the display again and retry.");
+            RefreshRecordingRegionUi();
+            return;
+        }
+
+        IReadOnlyList<DisplayMonitorSnapshot> displays = DisplayMonitorCatalog.Enumerate();
+        Int32Rect virtualBounds = DisplayMonitorCatalog.GetVirtualBounds(displays);
+        RegionPickerResult result;
+
+        try
+        {
+            if (_windowHandle != nint.Zero)
+                HotkeyNativeMethods.ShowWindow(_windowHandle, HotkeyNativeMethods.SW_MINIMIZE);
+
+            await Task.Delay(150);
+
+            var picker = new RegionPickerWindow(
+                targetDisplay,
+                virtualBounds,
+                _selectedRecordingRegionRect);
+
+            result = await picker.PickAsync();
+        }
+        finally
+        {
+            RestoreAndActivateWindow();
+        }
+
+        if (!result.Confirmed || !result.NormalizedRegion.HasValue)
+        {
+            RefreshRecordingRegionUi();
+            return;
+        }
+
+        OutputRectF normalizedRegion = NormalizeRecordingRegionRect(result.NormalizedRegion.Value);
+        RecordingCaptureIntentContract captureIntent = BuildRecordingCaptureIntent(targetDisplay, normalizedRegion);
+        RecordingRegionContract recordingRegion = captureIntent.ToRecordingRegionContract(
+            _selectedCaptureItem.DisplayName,
+            _selectedCaptureItem.Size.Width,
+            _selectedCaptureItem.Size.Height);
+        ApplyResolvedRecordingRegionSelection(captureIntent, recordingRegion, recordingRegion.ToNormalizedRect());
+        SetProjectSettingsStatus("Region selected. This build still records the full display and will seed export crop from the selected region.");
         RefreshRecordingRegionUi();
     }
 
@@ -852,6 +906,7 @@ public sealed partial class MainWindow : Window
         _selectedRecordingRegionRect = null;
         _recordingRegionPreviewRect = null;
         _recordingRegionContract = null;
+        _recordingCaptureIntent = null;
         RecordingRegionOverlayCanvas.ReleasePointerCaptures();
 
         if (!keepToggleState)
@@ -868,61 +923,229 @@ public sealed partial class MainWindow : Window
         }
 
         if (updateStatus)
-            SetProjectSettingsStatus("Partial recording area cleared.");
+            SetProjectSettingsStatus("Region selection cleared.");
     }
 
     private void ValidateRecordingRegionForSelectedTarget(bool showStatus)
     {
         if (_selectedCaptureItem is null)
         {
-            if (_recordingRegionContract is not null || _selectedRecordingRegionRect.HasValue)
+            if (_recordingCaptureIntent is not null || _recordingRegionContract is not null || _selectedRecordingRegionRect.HasValue)
                 ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
 
             if (showStatus && PartialRecordingAreaToggle.IsOn)
-                SetProjectSettingsStatus("Pick a capture target before selecting a partial area.");
+                SetProjectSettingsStatus("Pick a capture target before choosing a recording region.");
 
             return;
         }
 
-        if (_recordingRegionContract is null)
+        if (_recordingCaptureIntent is null && _recordingRegionContract is null)
             return;
 
-        if (_recordingRegionContract.MatchesSource(
-            _selectedCaptureItem.DisplayName,
-            _selectedCaptureItem.Size.Width,
-            _selectedCaptureItem.Size.Height))
+        if (TryResolveRecordingRegionSelectionForCurrentTarget(
+                _recordingCaptureIntent,
+                _recordingRegionContract,
+                out RecordingCaptureIntentContract? resolvedIntent,
+                out RecordingRegionContract? resolvedRegion,
+                out OutputRectF? resolvedNormalizedRegion,
+                out bool selectionChanged,
+                out string? failureMessage))
         {
+            ApplyResolvedRecordingRegionSelection(resolvedIntent, resolvedRegion, resolvedNormalizedRegion);
+
+            if (showStatus && selectionChanged)
+            {
+                SetProjectSettingsStatus("Region selection was refreshed for the current display. This build still records the full display and seeds export crop from the selected region.");
+            }
+
             return;
         }
 
         ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
         if (showStatus && PartialRecordingAreaToggle.IsOn)
-            SetProjectSettingsStatus("Selected area was cleared because it no longer matches the chosen capture source.");
+            SetProjectSettingsStatus(failureMessage ?? "Selected region was cleared because it no longer matches the chosen capture source.");
     }
 
-    private ExportSettings BuildRecordingStartSettings()
+    private ExportSettings BuildRecordingStartSettings(RecordingRegionContract? recordingRegion)
     {
         ExportSettings settings = _preRecordingSettings.Clone();
         settings.CropRegion = new CropRegionSettings();
 
-        RecordingRegionContract? region = BuildRecordingRegionForSessionStart();
-        if (region is not null)
-            settings.CropRegion = region.ToCropRegionSettings();
+        if (recordingRegion is not null)
+            settings.CropRegion = recordingRegion.ToCropRegionSettings();
 
         return settings;
     }
 
     private RecordingRegionContract? BuildRecordingRegionForSessionStart()
     {
-        if (!PartialRecordingAreaToggle.IsOn || _selectedCaptureItem is null || _recordingRegionContract is null || !_selectedRecordingRegionRect.HasValue)
+        if (!TryResolveRecordingRegionSelectionForCurrentTarget(
+                _recordingCaptureIntent,
+                _recordingRegionContract,
+                out _,
+                out RecordingRegionContract? resolvedRegion,
+                out _,
+                out _,
+                out _))
+        {
             return null;
+        }
 
-        return _recordingRegionContract.MatchesSource(
-            _selectedCaptureItem.DisplayName,
-            _selectedCaptureItem.Size.Width,
-            _selectedCaptureItem.Size.Height)
-            ? _recordingRegionContract.Clone()
-            : null;
+        return resolvedRegion;
+    }
+
+    private bool TryResolveRecordingRegionSelectionForCurrentTarget(
+        RecordingCaptureIntentContract? captureIntent,
+        RecordingRegionContract? legacyRegion,
+        out RecordingCaptureIntentContract? resolvedIntent,
+        out RecordingRegionContract? resolvedRegion,
+        out OutputRectF? resolvedNormalizedRegion,
+        out bool selectionChanged,
+        out string? failureMessage)
+    {
+        resolvedIntent = null;
+        resolvedRegion = null;
+        resolvedNormalizedRegion = null;
+        selectionChanged = false;
+        failureMessage = null;
+
+        if (_selectedCaptureItem is null)
+        {
+            failureMessage = "Pick a capture target before choosing a recording region.";
+            return false;
+        }
+
+        if (!DisplayMonitorCatalog.TryResolveForCaptureItem(_selectedCaptureItem, out DisplayMonitorSnapshot currentDisplay))
+        {
+            failureMessage = "Could not resolve the selected display for region mode. Pick the display again and retry.";
+            return false;
+        }
+
+        if (captureIntent is not null)
+        {
+            try
+            {
+                captureIntent.Validate();
+            }
+            catch (Exception ex)
+            {
+                failureMessage = $"Saved region data is invalid: {ex.Message}";
+                return false;
+            }
+
+            if (!DisplayNamesReferToSameDisplay(captureIntent.TargetDisplayName, currentDisplay.FriendlyName, _selectedCaptureItem.DisplayName))
+            {
+                failureMessage = "The selected region belongs to a different display. Choose Region again for the current target.";
+                return false;
+            }
+
+            try
+            {
+                RecordingRegionContract currentRegion = captureIntent.ToRecordingRegionContract(
+                    _selectedCaptureItem.DisplayName,
+                    _selectedCaptureItem.Size.Width,
+                    _selectedCaptureItem.Size.Height);
+                OutputRectF normalizedRegion = currentRegion.ToNormalizedRect();
+                RecordingCaptureIntentContract currentIntent = BuildRecordingCaptureIntent(currentDisplay, normalizedRegion);
+
+                selectionChanged =
+                    captureIntent.TargetDisplayPixelWidth != currentDisplay.Width
+                    || captureIntent.TargetDisplayPixelHeight != currentDisplay.Height
+                    || captureIntent.TargetDisplayScalePercent != currentDisplay.ScalePercent
+                    || captureIntent.TargetDisplayVirtualLeft != currentDisplay.Left
+                    || captureIntent.TargetDisplayVirtualTop != currentDisplay.Top
+                    || captureIntent.PixelLeft != currentIntent.PixelLeft
+                    || captureIntent.PixelTop != currentIntent.PixelTop
+                    || captureIntent.PixelWidth != currentIntent.PixelWidth
+                    || captureIntent.PixelHeight != currentIntent.PixelHeight;
+
+                resolvedIntent = currentIntent;
+                resolvedRegion = currentRegion;
+                resolvedNormalizedRegion = normalizedRegion;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failureMessage = $"Could not restore the saved region for the current display: {ex.Message}";
+                return false;
+            }
+        }
+
+        if (legacyRegion is not null)
+        {
+            if (!legacyRegion.MatchesSource(
+                    _selectedCaptureItem.DisplayName,
+                    _selectedCaptureItem.Size.Width,
+                    _selectedCaptureItem.Size.Height))
+            {
+                failureMessage = "The saved region no longer matches the current capture source. Choose Region again.";
+                return false;
+            }
+
+            OutputRectF normalizedRegion = legacyRegion.ToNormalizedRect();
+            resolvedIntent = BuildRecordingCaptureIntent(currentDisplay, normalizedRegion);
+            resolvedRegion = legacyRegion.Clone();
+            resolvedNormalizedRegion = normalizedRegion;
+            selectionChanged = true;
+            return true;
+        }
+
+        failureMessage = "Choose a recording region before starting recording.";
+        return false;
+    }
+
+    private void ApplyResolvedRecordingRegionSelection(
+        RecordingCaptureIntentContract? captureIntent,
+        RecordingRegionContract? recordingRegion,
+        OutputRectF? normalizedRegion)
+    {
+        _recordingCaptureIntent = captureIntent?.Clone();
+        _recordingRegionContract = recordingRegion?.Clone();
+        _selectedRecordingRegionRect = normalizedRegion;
+        _recordingRegionPreviewRect = null;
+        _isRecordingRegionDragging = false;
+        _isRecordingRegionSelectionArmed = false;
+    }
+
+    private RecordingCaptureIntentContract BuildRecordingCaptureIntent(DisplayMonitorSnapshot targetDisplay, OutputRectF normalizedRegion)
+    {
+        Int32Rect region = ToDisplayRelativePixelRect(normalizedRegion, targetDisplay.Width, targetDisplay.Height);
+        return new RecordingCaptureIntentContract
+        {
+            Mode = RecordingCaptureIntentContract.RegionMode,
+            TargetDisplayName = targetDisplay.FriendlyName,
+            TargetDisplayPixelWidth = targetDisplay.Width,
+            TargetDisplayPixelHeight = targetDisplay.Height,
+            TargetDisplayScalePercent = targetDisplay.ScalePercent,
+            TargetDisplayVirtualLeft = targetDisplay.Left,
+            TargetDisplayVirtualTop = targetDisplay.Top,
+            PixelLeft = region.X,
+            PixelTop = region.Y,
+            PixelWidth = region.Width,
+            PixelHeight = region.Height,
+            NormalizedLeft = normalizedRegion.Left,
+            NormalizedTop = normalizedRegion.Top,
+            NormalizedWidth = normalizedRegion.Width,
+            NormalizedHeight = normalizedRegion.Height,
+        };
+    }
+
+    private static Int32Rect ToDisplayRelativePixelRect(OutputRectF normalizedRegion, int displayWidth, int displayHeight)
+    {
+        int left = Math.Clamp((int)Math.Round(normalizedRegion.Left * displayWidth), 0, displayWidth - 1);
+        int top = Math.Clamp((int)Math.Round(normalizedRegion.Top * displayHeight), 0, displayHeight - 1);
+        int right = Math.Clamp((int)Math.Round(normalizedRegion.Right * displayWidth), left + 1, displayWidth);
+        int bottom = Math.Clamp((int)Math.Round(normalizedRegion.Bottom * displayHeight), top + 1, displayHeight);
+        return new Int32Rect(left, top, right - left, bottom - top);
+    }
+
+    private static bool DisplayNamesReferToSameDisplay(string? recordedDisplayName, string? currentFriendlyName, string? currentCaptureDisplayName)
+    {
+        if (string.IsNullOrWhiteSpace(recordedDisplayName))
+            return false;
+
+        return string.Equals(recordedDisplayName, currentFriendlyName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(recordedDisplayName, currentCaptureDisplayName, StringComparison.OrdinalIgnoreCase);
     }
 
     private bool TryGetPreviewSurfaceLayout(out PreviewSurfaceLayout layout)
@@ -1047,35 +1270,33 @@ public sealed partial class MainWindow : Window
         if (contract is null)
             return;
 
-        _selectedRecordingRegionRect = contract.ToNormalizedRect();
-        _recordingRegionContract = contract;
-        _recordingRegionPreviewRect = null;
-        _isRecordingRegionDragging = false;
-        _isRecordingRegionSelectionArmed = false;
+        RecordingCaptureIntentContract? captureIntent = null;
+        if (_selectedCaptureItem is not null
+            && DisplayMonitorCatalog.TryResolveForCaptureItem(_selectedCaptureItem, out DisplayMonitorSnapshot targetDisplay))
+        {
+            captureIntent = BuildRecordingCaptureIntent(targetDisplay, contract.ToNormalizedRect());
+        }
+
+        ApplyResolvedRecordingRegionSelection(captureIntent, contract, contract.ToNormalizedRect());
 
         if (updateStatus)
-            SetProjectSettingsStatus("Partial recording area selected.");
+            SetProjectSettingsStatus("Region selected. This build still records the full display and seeds export crop from the selected region.");
     }
 
     private string BuildRecordingRegionStatusText()
     {
         if (!PartialRecordingAreaToggle.IsOn)
-            return "Recording captures the full selected display.";
+            return "Recording mode: full display.";
 
         if (_selectedCaptureItem is null)
-            return "Pick a capture target first, then select an area on the preview. Recording still captures the full display and opens cropped to this area.";
+            return "Region mode is on. Pick a capture target, then choose a region. This build still records the full display and seeds export crop from the selected region.";
 
         if (_recordingRegionContract is not null)
         {
-            string summary = $"Selected area: {_recordingRegionContract.Left},{_recordingRegionContract.Top} - {_recordingRegionContract.Right},{_recordingRegionContract.Bottom} ({_recordingRegionContract.Width} x {_recordingRegionContract.Height}px).";
-            return _isRecordingRegionSelectionArmed
-                ? $"{summary} Drag on the preview to replace it."
-                : $"{summary} Recording still captures the full display and opens cropped to this area.";
+            return $"Region mode selected: {_recordingRegionContract.Left},{_recordingRegionContract.Top} - {_recordingRegionContract.Right},{_recordingRegionContract.Bottom} ({_recordingRegionContract.Width} x {_recordingRegionContract.Height}px). This build still records the full display and seeds export crop from the selected region.";
         }
 
-        return _isRecordingRegionSelectionArmed
-            ? "Drag on the preview to choose an area. Recording still captures the full display and opens cropped to this area."
-            : "Select an area on the preview. Recording still captures the full display and opens cropped to this area.";
+        return "Region mode is on. Choose Region before starting recording. This build still records the full display and seeds export crop from the selected region.";
     }
 
     private void OnPreviewSurfaceSizeChanged(object sender, SizeChangedEventArgs e)
@@ -1585,10 +1806,9 @@ public sealed partial class MainWindow : Window
             && _selectedCaptureItem is not null;
         ClearRecordingAreaButton.IsEnabled = !isRecordingWorkflowActive
             && PartialRecordingAreaToggle.IsOn
-            && (_recordingRegionContract is not null
-                || _selectedRecordingRegionRect.HasValue
-                || _isRecordingRegionSelectionArmed
-                || _isRecordingRegionDragging);
+            && (_recordingCaptureIntent is not null
+                || _recordingRegionContract is not null
+                || _selectedRecordingRegionRect.HasValue);
 
         OpenFolderButton.IsEnabled = !isRecordingWorkflowActive
             && !string.IsNullOrWhiteSpace(preferredRevealDir)
@@ -1723,12 +1943,15 @@ public sealed partial class MainWindow : Window
             _selectedPreRecordingPresetId = null;
 
             string statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}.";
-            if (document.RecordingRegion is not null
-                && _selectedCaptureItem is not null
-                && document.RecordingRegion.MatchesSource(
-                    _selectedCaptureItem.DisplayName,
-                    _selectedCaptureItem.Size.Width,
-                    _selectedCaptureItem.Size.Height))
+            if (document.RecordingCaptureIntent is not null
+                && TryResolveRecordingRegionSelectionForCurrentTarget(
+                    document.RecordingCaptureIntent,
+                    document.RecordingRegion,
+                    out RecordingCaptureIntentContract? resolvedIntent,
+                    out RecordingRegionContract? resolvedRegion,
+                    out OutputRectF? resolvedNormalizedRegion,
+                    out bool selectionChanged,
+                    out _))
             {
                 _isSyncingProjectSettingsUi = true;
                 try
@@ -1740,12 +1963,34 @@ public sealed partial class MainWindow : Window
                     _isSyncingProjectSettingsUi = false;
                 }
 
-                _recordingRegionContract = document.RecordingRegion.Clone();
-                _selectedRecordingRegionRect = document.RecordingRegion.ToNormalizedRect();
-                _isRecordingRegionSelectionArmed = false;
-                _isRecordingRegionDragging = false;
-                _recordingRegionPreviewRect = null;
-                statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}, including the matching partial area.";
+                ApplyResolvedRecordingRegionSelection(resolvedIntent, resolvedRegion, resolvedNormalizedRegion);
+                statusMessage = selectionChanged
+                    ? $"Reused settings from {_selectedSessionEntry.SessionId}. Region mode was restored using the current display geometry."
+                    : $"Reused settings from {_selectedSessionEntry.SessionId}, including the saved region mode selection.";
+            }
+            else if (document.RecordingRegion is not null
+                && _selectedCaptureItem is not null
+                && document.RecordingRegion.MatchesSource(
+                    _selectedCaptureItem.DisplayName,
+                    _selectedCaptureItem.Size.Width,
+                    _selectedCaptureItem.Size.Height)
+                && DisplayMonitorCatalog.TryResolveForCaptureItem(_selectedCaptureItem, out DisplayMonitorSnapshot currentDisplay))
+            {
+                _isSyncingProjectSettingsUi = true;
+                try
+                {
+                    PartialRecordingAreaToggle.IsOn = false;
+                }
+                finally
+                {
+                    _isSyncingProjectSettingsUi = false;
+                }
+
+                RecordingRegionContract restoredRegion = document.RecordingRegion.Clone();
+                OutputRectF normalizedRegion = restoredRegion.ToNormalizedRect();
+                RecordingCaptureIntentContract restoredIntent = BuildRecordingCaptureIntent(currentDisplay, normalizedRegion);
+                ApplyResolvedRecordingRegionSelection(restoredIntent, restoredRegion, normalizedRegion);
+                statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}, including the legacy recorded-area selection.";
             }
             else
             {
@@ -1760,8 +2005,14 @@ public sealed partial class MainWindow : Window
                 }
 
                 ClearRecordingRegionSelection(keepToggleState: true, updateStatus: false);
-                if (document.RecordingRegion is not null)
-                    statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}. Partial area was not restored because it does not match the current capture source.";
+                if (document.RecordingCaptureIntent is not null)
+                {
+                    statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}. Region mode was not restored because the saved display no longer matches the current capture target.";
+                }
+                else if (document.RecordingRegion is not null)
+                {
+                    statusMessage = $"Reused settings from {_selectedSessionEntry.SessionId}. Recorded-area selection was not restored because it does not match the current capture source.";
+                }
             }
 
             SyncProjectSettingsControlsFromState();

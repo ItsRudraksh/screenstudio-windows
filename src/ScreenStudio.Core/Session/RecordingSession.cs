@@ -42,6 +42,7 @@ public sealed class RecordingSession : IDisposable
     private DateTime _startTime;
     private bool _systemAudioCaptured;
     private bool _micAudioCaptured;
+    private RecordingCaptureIntentContract? _recordingCaptureIntent;
 
     public bool IsRecording { get; private set; }
     public int FrameCount   => _screenCapture?.FrameCount ?? 0;
@@ -137,10 +138,12 @@ public sealed class RecordingSession : IDisposable
     /// </summary>
     public async Task StartRecordingAsync(
         ExportSettings? initialExportSettings = null,
-        RecordingRegionContract? recordingRegion = null)
+        RecordingRegionContract? recordingRegion = null,
+        RecordingCaptureIntentContract? recordingCaptureIntent = null)
     {
         if (IsRecording) return;
 
+        _recordingCaptureIntent = recordingCaptureIntent?.Clone();
         _startTime = DateTime.UtcNow;
         _lifecycleMarkerStore.Save(_outputDir, new RecordingLifecycleMarker
         {
@@ -155,6 +158,7 @@ public sealed class RecordingSession : IDisposable
             {
                 InitialExportSettings = initialExportSettings?.Clone() ?? new ExportSettings(),
                 RecordingRegion = recordingRegion?.Clone(),
+                RecordingCaptureIntent = recordingCaptureIntent?.Clone(),
             };
             settingsDocument.Save(_outputDir);
         }
@@ -163,7 +167,11 @@ public sealed class RecordingSession : IDisposable
         SessionMediaSourcesDocument runtimeMediaSources = BuildRecordedMediaSources(includeWebcam: _webcam is not null);
         writer.WriteRecordingRuntime(
             Path.Combine(_outputDir, SessionStoragePaths.RecordingRuntimeFileName),
-            BuildRecordingRuntimeDocument(runtimeMediaSources, RecordingRuntimeDocument.PendingFinalizeState, durationMs: null));
+            BuildRecordingRuntimeDocument(
+                runtimeMediaSources,
+                RecordingRuntimeDocument.PendingFinalizeState,
+                durationMs: null,
+                _recordingCaptureIntent));
 
         // Pre-warm webcam BEFORE starting the shared clock so that when
         // _nextFrameTicks is set inside StartCapturingAsync(), ElapsedTicks == 0.
@@ -304,9 +312,11 @@ public sealed class RecordingSession : IDisposable
             BuildRecordingRuntimeDocument(
                 mediaSources,
                 RecordingRuntimeDocument.FinalizedFinalizeState,
-                _clock.Elapsed.TotalMilliseconds));
+                _clock.Elapsed.TotalMilliseconds,
+                _recordingCaptureIntent));
 
         IsRecording = false;
+        _recordingCaptureIntent = null;
         _lifecycleMarkerStore.Delete(_outputDir);
     }
 
@@ -321,7 +331,8 @@ public sealed class RecordingSession : IDisposable
     private static RecordingRuntimeDocument BuildRecordingRuntimeDocument(
         SessionMediaSourcesDocument mediaSources,
         string finalizeState,
-        double? durationMs)
+        double? durationMs,
+        RecordingCaptureIntentContract? recordingCaptureIntent)
     {
         SessionMediaSource screenSource = mediaSources.Sources.First(source =>
             string.Equals(source.Role, SessionMediaSourceResolver.ScreenRole, StringComparison.OrdinalIgnoreCase));
@@ -334,6 +345,8 @@ public sealed class RecordingSession : IDisposable
 
         return new RecordingRuntimeDocument
         {
+            RequestedCaptureMode = recordingCaptureIntent is null ? null : RecordingRuntimeDocument.RegionCaptureMode,
+            SelectedRegionAppliedToPrimaryMedia = recordingCaptureIntent is null ? null : false,
             FinalizeState = finalizeState,
             Spans =
             [
