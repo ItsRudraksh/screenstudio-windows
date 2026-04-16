@@ -32,14 +32,14 @@ public class CursorPresentationTests
     }
 
     [Fact]
-    public void Resolve_EmptyEvents_ReturnsVisibleArrow()
+    public void Resolve_EmptyEvents_ReturnsHiddenArrow()
     {
         var resolver = CreateResolver();
 
         var state = resolver.Resolve(2500);
 
-        Assert.True(state.IsVisible);
-        Assert.Equal(1f, state.Opacity);
+        Assert.False(state.IsVisible);
+        Assert.Equal(0f, state.Opacity);
         Assert.Equal("arrow", state.CursorType);
     }
 
@@ -190,5 +190,67 @@ public class CursorPresentationTests
 
         Assert.Equal(1f, resolver.Resolve(1_100, 900).Opacity);
         Assert.Equal(0f, resolver.Resolve(1_500, 2_500).Opacity);
+    }
+
+    [Fact]
+    public void Resolve_FirstVisibleFrameAfterHiddenRange_FadesIn()
+    {
+        var resolver = CreateResolver(
+            MakeSettings(),
+            new CursorVisibilityDocument
+            {
+                SourceDurationMs = 5_000,
+                EditedDurationMs = 5_000,
+                Ranges =
+                [
+                    new CursorVisibilityRange
+                    {
+                        Id = "hidden",
+                        EditedStartMs = 1_000,
+                        EditedEndMs = 2_000,
+                    },
+                ],
+            },
+            new CursorPoint(0, 100, 200, "arrow"),
+            new CursorPoint(500, 130, 230, "arrow"));
+
+        var immediatelyAfter = resolver.Resolve(500, 2_000);
+        var midwayAfter = resolver.Resolve(500, 2_060);
+        var completedAfter = resolver.Resolve(500, 2_120);
+
+        Assert.False(immediatelyAfter.IsVisible);
+        Assert.Equal(0f, immediatelyAfter.Opacity);
+        Assert.True(midwayAfter.IsVisible);
+        Assert.InRange(midwayAfter.Opacity, 0.45f, 0.55f);
+        Assert.True(completedAfter.IsVisible);
+        Assert.Equal(1f, completedAfter.Opacity);
+    }
+
+    [Fact]
+    public void Resolve_FirstVisibleFrameAfterHiddenRange_PreservesContinuityWhenSessionHasTelemetry()
+    {
+        var resolver = CreateResolver(
+            MakeSettings(),
+            new CursorVisibilityDocument
+            {
+                SourceDurationMs = 5_000,
+                EditedDurationMs = 5_000,
+                Ranges =
+                [
+                    new CursorVisibilityRange
+                    {
+                        Id = "hidden",
+                        EditedStartMs = 1_000,
+                        EditedEndMs = 2_000,
+                    },
+                ],
+            },
+            new CursorPoint(1_000, 100, 200, "arrow"),
+            new CursorPoint(1_500, 130, 230, "arrow"));
+
+        var state = resolver.Resolve(2_500, 2_060);
+
+        Assert.True(state.IsVisible);
+        Assert.InRange(state.Opacity, 0.45f, 0.55f);
     }
 }

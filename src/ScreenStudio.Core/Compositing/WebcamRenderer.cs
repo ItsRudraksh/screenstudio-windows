@@ -17,17 +17,11 @@ public sealed class WebcamRenderer : IDisposable
     private readonly SKPaint _borderPaint;
     private readonly SKPaint _drawPaint;
     private readonly SKPath _clipPath;
-    private readonly SKRect _centerCropSrcRect;
 
     public WebcamRenderer(int webcamWidth, int webcamHeight, ExportSettings settings)
     {
         _settings = settings;
         _webcamBitmap = new SKBitmap(webcamWidth, webcamHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
-
-        float cropSize = Math.Min(webcamWidth, webcamHeight);
-        float cropX = (webcamWidth - cropSize) / 2f;
-        float cropY = (webcamHeight - cropSize) / 2f;
-        _centerCropSrcRect = new SKRect(cropX, cropY, cropX + cropSize, cropY + cropSize);
 
         uint borderColor = settings.WebcamBorderColor;
         _borderPaint = new SKPaint
@@ -102,7 +96,7 @@ public sealed class WebcamRenderer : IDisposable
             canvas.ClipRoundRect(new SKRoundRect(pipRect, rr, rr), antialias: true);
         }
 
-        canvas.DrawBitmap(_webcamBitmap, _centerCropSrcRect, pipRect, _drawPaint);
+        canvas.DrawBitmap(_webcamBitmap, GetSourceCropRect(pipRect), pipRect, _drawPaint);
         canvas.Restore();
 
         if (_settings.WebcamBorderWidth <= 0f)
@@ -129,7 +123,7 @@ public sealed class WebcamRenderer : IDisposable
             antialias: true);
         canvas.DrawBitmap(
             _webcamBitmap,
-            CalculateAspectFillSourceRect(destinationRect),
+            GetSourceCropRect(destinationRect),
             destinationRect,
             _drawPaint);
         canvas.Restore();
@@ -147,21 +141,38 @@ public sealed class WebcamRenderer : IDisposable
         }
     }
 
-    private SKRect CalculateAspectFillSourceRect(SKRect destinationRect)
+    internal SKRect GetSourceCropRect(SKRect destinationRect)
     {
         float sourceAspect = _webcamBitmap.Width / (float)_webcamBitmap.Height;
         float destinationAspect = destinationRect.Width / destinationRect.Height;
+        SKRect aspectFillRect;
 
         if (destinationAspect >= sourceAspect)
         {
             float requiredSourceHeight = _webcamBitmap.Width / destinationAspect;
             float top = (_webcamBitmap.Height - requiredSourceHeight) * 0.5f;
-            return new SKRect(0, top, _webcamBitmap.Width, top + requiredSourceHeight);
+            aspectFillRect = new SKRect(0, top, _webcamBitmap.Width, top + requiredSourceHeight);
+        }
+        else
+        {
+            float requiredSourceWidth = _webcamBitmap.Height * destinationAspect;
+            float left = (_webcamBitmap.Width - requiredSourceWidth) * 0.5f;
+            aspectFillRect = new SKRect(left, 0, left + requiredSourceWidth, _webcamBitmap.Height);
         }
 
-        float requiredSourceWidth = _webcamBitmap.Height * destinationAspect;
-        float left = (_webcamBitmap.Width - requiredSourceWidth) * 0.5f;
-        return new SKRect(left, 0, left + requiredSourceWidth, _webcamBitmap.Height);
+        float zoom = Math.Clamp(_settings.WebcamCropZoom, 1.0f, 1.35f);
+        if (zoom <= 1.0001f)
+            return aspectFillRect;
+
+        float zoomedWidth = Math.Max(1f, aspectFillRect.Width / zoom);
+        float zoomedHeight = Math.Max(1f, aspectFillRect.Height / zoom);
+        float halfWidth = zoomedWidth * 0.5f;
+        float halfHeight = zoomedHeight * 0.5f;
+        return new SKRect(
+            aspectFillRect.MidX - halfWidth,
+            aspectFillRect.MidY - halfHeight,
+            aspectFillRect.MidX + halfWidth,
+            aspectFillRect.MidY + halfHeight);
     }
 
     public void Dispose()

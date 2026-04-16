@@ -114,4 +114,65 @@ public sealed class CursorVisibilityTimelineResolverTests
         Assert.False(resolver.IsHidden(1_500));
         Assert.True(resolver.IsHidden(5_000));
     }
+
+    [Fact]
+    public void TryGetExitFadeProgress_AfterHiddenRange_ReturnsNormalizedProgress()
+    {
+        var resolver = new CursorVisibilityTimelineResolver(new CursorVisibilityDocument
+        {
+            SourceDurationMs = 10_000,
+            EditedDurationMs = 10_000,
+            Ranges =
+            [
+                new CursorVisibilityRange
+                {
+                    EditedStartMs = 2_000,
+                    EditedEndMs = 4_000,
+                },
+            ],
+        });
+
+        Assert.True(resolver.TryGetExitFadeProgress(4_060, 120, out float progress));
+        Assert.InRange(progress, 0.49f, 0.51f);
+    }
+
+    [Fact]
+    public void TryGetExitFadeProgress_InsideHiddenRange_ReturnsFalse()
+    {
+        var resolver = new CursorVisibilityTimelineResolver(new CursorVisibilityDocument
+        {
+            SourceDurationMs = 10_000,
+            EditedDurationMs = 10_000,
+            Ranges =
+            [
+                new CursorVisibilityRange
+                {
+                    EditedStartMs = 2_000,
+                    EditedEndMs = 4_000,
+                },
+            ],
+        });
+
+        Assert.False(resolver.TryGetExitFadeProgress(3_500, 120, out _));
+    }
+
+    [Fact]
+    public void TryGetExitFadeProgress_AfterFadeWindow_ReturnsFalse()
+    {
+        var resolver = new CursorVisibilityTimelineResolver(new CursorVisibilityDocument
+        {
+            SourceDurationMs = 10_000,
+            EditedDurationMs = 10_000,
+            Ranges =
+            [
+                new CursorVisibilityRange
+                {
+                    EditedStartMs = 2_000,
+                    EditedEndMs = 4_000,
+                },
+            ],
+        });
+
+        Assert.False(resolver.TryGetExitFadeProgress(4_250, 120, out _));
+    }
 }

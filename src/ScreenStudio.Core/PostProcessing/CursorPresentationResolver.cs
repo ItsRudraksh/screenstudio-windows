@@ -38,45 +38,53 @@ public sealed class CursorPresentationResolver
     public CursorPresentationState Resolve(double timestampMs, double? editedTimestampMs)
     {
         var (sourceX, sourceY, _) = _smoother.GetPosition(timestampMs);
-
-        CursorPresentationState state;
-        if (_rawPoints.Length == 0)
-        {
-            state = new CursorPresentationState(sourceX, sourceY, "arrow", 1f, true);
-            return ApplyEditedVisibilityOverride(state, editedTimestampMs);
-        }
-
         string cursorType = GetCursorTypeAt(timestampMs);
+
+        CursorPresentationState state = ResolveBaseState(timestampMs, sourceX, sourceY, cursorType);
+        return ApplyEditedVisibilityPolicy(state, editedTimestampMs);
+    }
+
+    private CursorPresentationState ResolveBaseState(
+        double timestampMs,
+        float sourceX,
+        float sourceY,
+        string cursorType)
+    {
+        if (_rawPoints.Length == 0)
+            return new CursorPresentationState(sourceX, sourceY, cursorType, 0f, false);
+
         if (!_settings.CursorIdleHideEnabled || _activityTimestampsMs.Length == 0)
-        {
-            state = new CursorPresentationState(sourceX, sourceY, cursorType, 1f, true);
-            return ApplyEditedVisibilityOverride(state, editedTimestampMs);
-        }
+            return new CursorPresentationState(sourceX, sourceY, cursorType, 1f, true);
 
         int activityIndex = FindLastIndexAtOrBefore(_activityTimestampsMs, timestampMs);
         if (activityIndex < 0)
-        {
-            state = new CursorPresentationState(sourceX, sourceY, cursorType, 1f, true);
-            return ApplyEditedVisibilityOverride(state, editedTimestampMs);
-        }
+            return new CursorPresentationState(sourceX, sourceY, cursorType, 1f, true);
 
         float opacity = EvaluateOpacityForActivity(activityIndex, timestampMs);
         bool isVisible = opacity > 0.001f;
-        state = new CursorPresentationState(sourceX, sourceY, cursorType, opacity, isVisible);
-        return ApplyEditedVisibilityOverride(state, editedTimestampMs);
+        return new CursorPresentationState(sourceX, sourceY, cursorType, opacity, isVisible);
     }
 
-    private CursorPresentationState ApplyEditedVisibilityOverride(
+    private CursorPresentationState ApplyEditedVisibilityPolicy(
         CursorPresentationState state,
         double? editedTimestampMs)
     {
         if (_cursorVisibilityResolver is null || !editedTimestampMs.HasValue)
             return state;
 
-        if (!_cursorVisibilityResolver.IsHidden(editedTimestampMs.Value))
+        if (_cursorVisibilityResolver.IsHidden(editedTimestampMs.Value))
+            return new CursorPresentationState(state.SourceX, state.SourceY, state.CursorType, 0f, false);
+
+        if (!state.IsVisible || state.Opacity <= 0.001f)
             return state;
 
-        return new CursorPresentationState(state.SourceX, state.SourceY, state.CursorType, 0f, false);
+        int fadeDurationMs = Math.Max(0, _settings.CursorIdleFadeInMs);
+        if (!_cursorVisibilityResolver.TryGetExitFadeProgress(editedTimestampMs.Value, fadeDurationMs, out float progress))
+            return state;
+
+        float opacity = state.Opacity * progress;
+        bool isVisible = opacity > 0.001f;
+        return new CursorPresentationState(state.SourceX, state.SourceY, state.CursorType, opacity, isVisible);
     }
 
     private string GetCursorTypeAt(double timestampMs)

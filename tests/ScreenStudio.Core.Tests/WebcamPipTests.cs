@@ -273,6 +273,59 @@ public class WebcamPipTests
         Assert.Equal(0.92f, settings.WebcamReactiveMinScale);
     }
 
+    [Fact]
+    public void ExportSettings_WebcamCropZoom_DefaultsToUnity()
+    {
+        var settings = new ExportSettings();
+        Assert.Equal(1.0f, settings.WebcamCropZoom);
+    }
+
+    [Fact]
+    public void WebcamRenderer_GetSourceCropRect_DefaultAspectFillForSquareDestination()
+    {
+        var settings = MakeSettings();
+        using var renderer = new WebcamRenderer(640, 480, settings);
+
+        var cropRect = renderer.GetSourceCropRect(new SkiaSharp.SKRect(0, 0, 160, 160));
+
+        Assert.Equal(80f, cropRect.Left);
+        Assert.Equal(0f, cropRect.Top);
+        Assert.Equal(560f, cropRect.Right);
+        Assert.Equal(480f, cropRect.Bottom);
+    }
+
+    [Fact]
+    public void WebcamRenderer_GetSourceCropRect_ZoomTightensCropAroundCenter()
+    {
+        var settings = MakeSettings();
+        settings.WebcamCropZoom = 1.25f;
+
+        using var renderer = new WebcamRenderer(640, 480, settings);
+
+        var cropRect = renderer.GetSourceCropRect(new SkiaSharp.SKRect(0, 0, 160, 160));
+
+        Assert.Equal(128f, cropRect.Left);
+        Assert.Equal(48f, cropRect.Top);
+        Assert.Equal(512f, cropRect.Right);
+        Assert.Equal(432f, cropRect.Bottom);
+    }
+
+    [Fact]
+    public void WebcamRenderer_GetSourceCropRect_ZoomIsClampedToSupportedRange()
+    {
+        var settings = MakeSettings();
+        settings.WebcamCropZoom = 2.0f;
+
+        using var renderer = new WebcamRenderer(640, 480, settings);
+
+        var cropRect = renderer.GetSourceCropRect(new SkiaSharp.SKRect(0, 0, 160, 160));
+
+        Assert.InRange(cropRect.Left, 142.2f, 142.3f);
+        Assert.InRange(cropRect.Top, 62.2f, 62.3f);
+        Assert.InRange(cropRect.Right, 497.7f, 497.8f);
+        Assert.InRange(cropRect.Bottom, 417.7f, 417.8f);
+    }
+
     // ── Test 13: SessionLoader returns null WebcamVideoPath when no webcam.mp4 ──
     [Fact]
     public void SessionLoader_NoWebcamFile_WebcamVideoPathIsNull()

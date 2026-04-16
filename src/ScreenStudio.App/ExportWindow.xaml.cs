@@ -1993,6 +1993,7 @@ public sealed partial class ExportWindow : Window
         _currentSettings.WebcamShape = WebcamShapeCombo.SelectedIndex == 0 ? WebcamShape.Circle : WebcamShape.RoundedRect;
         _currentSettings.WebcamPosition = (WebcamPosition)WebcamPositionCombo.SelectedIndex;
         _currentSettings.WebcamSizePercent = (float)(WebcamSizeSlider.Value / 100.0);
+        _currentSettings.WebcamCropZoom = (float)(WebcamFramingSlider.Value / 100.0);
         _currentSettings.SystemAudioEnabled = SystemAudioToggle.IsEnabled
             ? SystemAudioToggle.IsOn
             : _currentSettings.SystemAudioEnabled;
@@ -2111,6 +2112,7 @@ public sealed partial class ExportWindow : Window
             WebcamShapeCombo.SelectedIndex = _currentSettings.WebcamShape == WebcamShape.Circle ? 0 : 1;
             WebcamPositionCombo.SelectedIndex = (int)_currentSettings.WebcamPosition;
             WebcamSizeSlider.Value = Math.Clamp(_currentSettings.WebcamSizePercent * 100.0, WebcamSizeSlider.Minimum, WebcamSizeSlider.Maximum);
+            WebcamFramingSlider.Value = Math.Clamp(_currentSettings.WebcamCropZoom * 100.0, WebcamFramingSlider.Minimum, WebcamFramingSlider.Maximum);
             PlatformPresetCombo.SelectedIndex = (int)_currentSettings.PlatformExportPreset;
             LayoutCombo.SelectedIndex = (int)_currentSettings.OutputLayoutPreset;
             SyncOutputSizeControlsFromCurrentSettings();
@@ -4891,6 +4893,7 @@ public sealed partial class ExportWindow : Window
         MotionBlurValueText.Text = $"{MotionBlurIntensitySlider.Value * 100:F0}%";
         KeyboardHudDurationValueText.Text = $"{(int)KeyboardHudDurationSlider.Value} ms";
         WebcamSizeValueText.Text = $"{(int)WebcamSizeSlider.Value}%";
+        WebcamFramingValueText.Text = $"{(int)WebcamFramingSlider.Value}%";
         GifFpsValueText.Text = $"{(int)GifFpsSlider.Value} fps";
         GifWidthValueText.Text = $"{(int)GifWidthSlider.Value} px";
         SystemAudioGainValueText.Text = $"{SystemAudioGainSlider.Value:F0}%";
@@ -5396,7 +5399,13 @@ public sealed partial class ExportWindow : Window
         || ReferenceEquals(sender, ContentMaskOpacitySlider)
         || ReferenceEquals(sender, MotionBlurToggle)
         || ReferenceEquals(sender, MotionBlurModeCombo)
-        || ReferenceEquals(sender, MotionBlurIntensitySlider);
+        || ReferenceEquals(sender, MotionBlurIntensitySlider)
+        || ReferenceEquals(sender, WebcamPipToggle)
+        || ReferenceEquals(sender, WebcamReactiveToggle)
+        || ReferenceEquals(sender, WebcamShapeCombo)
+        || ReferenceEquals(sender, WebcamPositionCombo)
+        || ReferenceEquals(sender, WebcamSizeSlider)
+        || ReferenceEquals(sender, WebcamFramingSlider);
 
     private bool ShouldRefreshAudioWaveformsForSettingChange(object sender)
         => ReferenceEquals(sender, SystemAudioToggle)

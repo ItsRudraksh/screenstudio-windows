@@ -1211,6 +1211,18 @@
                                        FontSize="12" />
                         </StackPanel>
 
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Framing" />
+                            <Slider x:Name="WebcamFramingSlider"
+                                    Minimum="100" Maximum="135" Value="100"
+                                    StepFrequency="1"
+                                    ValueChanged="OnSettingChanged" />
+                            <TextBlock x:Name="WebcamFramingValueText"
+                                       Text="100%"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12" />
+                        </StackPanel>
+
                     </StackPanel>
 
                     <StackPanel Spacing="8">

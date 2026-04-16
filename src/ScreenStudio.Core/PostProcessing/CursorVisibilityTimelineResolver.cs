@@ -34,4 +34,34 @@ public sealed class CursorVisibilityTimelineResolver
 
         return false;
     }
+
+    public bool TryGetExitFadeProgress(double editedMs, double fadeDurationMs, out float progress)
+    {
+        progress = 1f;
+
+        if (!double.IsFinite(editedMs)
+            || !double.IsFinite(fadeDurationMs)
+            || fadeDurationMs <= 0
+            || _ranges.Length == 0
+            || IsHidden(editedMs))
+        {
+            return false;
+        }
+
+        for (int i = _ranges.Length - 1; i >= 0; i--)
+        {
+            CursorVisibilityRange range = _ranges[i];
+            double deltaMs = editedMs - range.EditedEndMs;
+            if (deltaMs < 0)
+                continue;
+
+            if (deltaMs > fadeDurationMs)
+                return false;
+
+            progress = (float)Math.Clamp(deltaMs / fadeDurationMs, 0d, 1d);
+            return true;
+        }
+
+        return false;
+    }
 }

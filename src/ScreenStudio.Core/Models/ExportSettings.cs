@@ -71,6 +71,7 @@ public sealed class ExportSettings
     public float          WebcamSizePercent { get; set; } = 0.20f;  // 0.10 – 0.40
     public uint           WebcamBorderColor { get; set; } = 0xFFFFFFFF;
     public float          WebcamBorderWidth { get; set; } = 3f;
+    public float          WebcamCropZoom { get; set; } = 1.0f;
     public bool           WebcamReactivePipEnabled { get; set; } = true;
     public int            WebcamReactiveInfluenceMarginPx { get; set; } = 48;
     public int            WebcamReactiveMaxOffsetPx { get; set; } = 72;
@@ -153,6 +154,7 @@ public sealed class ExportSettings
         WebcamSizePercent = WebcamSizePercent,
         WebcamBorderColor = WebcamBorderColor,
         WebcamBorderWidth = WebcamBorderWidth,
+        WebcamCropZoom = WebcamCropZoom,
         WebcamReactivePipEnabled = WebcamReactivePipEnabled,
         WebcamReactiveInfluenceMarginPx = WebcamReactiveInfluenceMarginPx,
         WebcamReactiveMaxOffsetPx = WebcamReactiveMaxOffsetPx,
