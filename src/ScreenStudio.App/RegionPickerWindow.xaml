@@ -5,8 +5,14 @@
     Title="Region Picker">
 
     <Grid x:Name="RootGrid"
-          Background="#66000000"
+          Background="Black"
           KeyDown="OnRootKeyDown">
+        <Image x:Name="BackgroundImage"
+               Stretch="Fill"
+               IsHitTestVisible="False" />
+        <Rectangle x:Name="DimOverlay"
+                   Fill="#66000000"
+                   IsHitTestVisible="False" />
         <Canvas x:Name="SelectionCanvas"
                 Background="Transparent"
                 PointerPressed="OnSelectionCanvasPointerPressed"
@@ -18,13 +24,15 @@
                        StrokeThickness="2"
                        RadiusX="8"
                        RadiusY="8"
-                       Fill="#11000000" />
+                       Fill="#06FFFFFF"
+                       IsHitTestVisible="False" />
             <Border x:Name="SelectionBorder"
                     Visibility="Collapsed"
                     BorderBrush="#FFF97316"
                     BorderThickness="3"
                     Background="#22F97316"
-                    CornerRadius="8" />
+                    CornerRadius="8"
+                    IsHitTestVisible="False" />
         </Canvas>
 
         <Border HorizontalAlignment="Center"

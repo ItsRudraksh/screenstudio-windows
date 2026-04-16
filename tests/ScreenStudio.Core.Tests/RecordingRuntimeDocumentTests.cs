@@ -44,6 +44,37 @@ public sealed class RecordingRuntimeDocumentTests
         Assert.Equal("microphone-audio-recording", span.MicrophoneAudioSourceId);
     }
 
+    [Fact]
+    public void SaveAndLoad_PreservesTrueRegionCaptureRuntime()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var document = new RecordingRuntimeDocument
+        {
+            CaptureMode = RecordingRuntimeDocument.RegionCaptureMode,
+            RequestedCaptureMode = RecordingRuntimeDocument.RegionCaptureMode,
+            SelectedRegionAppliedToPrimaryMedia = true,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 3_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        };
+
+        document.Save(temp.Path);
+        RecordingRuntimeDocument loaded = RecordingRuntimeDocument.Load(RecordingRuntimeDocument.GetPath(temp.Path));
+
+        Assert.Equal(RecordingRuntimeDocument.RegionCaptureMode, loaded.CaptureMode);
+        Assert.Equal(RecordingRuntimeDocument.RegionCaptureMode, loaded.RequestedCaptureMode);
+        Assert.True(loaded.SelectedRegionAppliedToPrimaryMedia);
+    }
+
     private sealed class TemporaryDirectory : IDisposable
     {
         public TemporaryDirectory()

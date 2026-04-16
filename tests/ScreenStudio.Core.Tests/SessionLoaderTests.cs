@@ -185,6 +185,38 @@ public sealed class SessionLoaderTests
     }
 
     [Fact]
+    public void Load_PreservesTrueRegionCaptureRuntime_WhenBoundedPrimaryVideoExists()
+    {
+        using var temp = new TemporarySessionDirectory();
+        WriteSessionSkeleton(temp.Path, width: 960, height: 540);
+        new RecordingRuntimeDocument
+        {
+            CaptureMode = RecordingRuntimeDocument.RegionCaptureMode,
+            RequestedCaptureMode = RecordingRuntimeDocument.RegionCaptureMode,
+            SelectedRegionAppliedToPrimaryMedia = true,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        }.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.NotNull(loaded.RecordingRuntime);
+        Assert.Equal(RecordingRuntimeDocument.RegionCaptureMode, loaded.RecordingRuntime!.CaptureMode);
+        Assert.True(loaded.RecordingRuntime.SelectedRegionAppliedToPrimaryMedia);
+        Assert.Equal(960, loaded.Metadata.Width);
+        Assert.Equal(540, loaded.Metadata.Height);
+    }
+
+    [Fact]
     public void Load_IgnoresCorruptRecordingRuntime_WhenPrimaryMediaRemainsOpenable()
     {
         using var temp = new TemporarySessionDirectory();
@@ -244,15 +276,15 @@ public sealed class SessionLoaderTests
         Assert.Contains("segmented media", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void WriteSessionSkeleton(string sessionDir)
+    private static void WriteSessionSkeleton(string sessionDir, int width = 1920, int height = 1080)
     {
         File.WriteAllBytes(Path.Combine(sessionDir, "screen.mp4"), Array.Empty<byte>());
         File.WriteAllText(
             Path.Combine(sessionDir, "session_metadata.json"),
             JsonSerializer.Serialize(new SessionMetadata
             {
-                Width = 1920,
-                Height = 1080,
+                Width = width,
+                Height = height,
                 TargetFps = 60,
                 DurationMs = 1000,
                 TotalFrames = 60,

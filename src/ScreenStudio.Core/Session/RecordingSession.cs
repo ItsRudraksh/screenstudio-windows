@@ -7,6 +7,8 @@ using ScreenStudio.Core.Cursor;
 using ScreenStudio.Core.Encoding;
 using ScreenStudio.Core.Models;
 using Windows.Graphics.Capture;
+using Windows.Foundation;
+using Windows.Graphics;
 
 namespace ScreenStudio.Core.Session;
 
@@ -43,6 +45,10 @@ public sealed class RecordingSession : IDisposable
     private bool _systemAudioCaptured;
     private bool _micAudioCaptured;
     private RecordingCaptureIntentContract? _recordingCaptureIntent;
+    private RecordingRegionContract? _appliedRecordingRegion;
+    private bool _selectedRegionAppliedToPrimaryMedia;
+    private int _targetFps = 60;
+    private int _bitrateBps = 20_000_000;
 
     public bool IsRecording { get; private set; }
     public int FrameCount   => _screenCapture?.FrameCount ?? 0;
@@ -77,6 +83,8 @@ public sealed class RecordingSession : IDisposable
         // without dropping. Blocking Add() in ScreenCaptureEngine back-pressures
         // WGC rather than silently discarding frames.
         _frameQueue = new BlockingCollection<FrameData>(boundedCapacity: 120);
+        _targetFps = targetFps;
+        _bitrateBps = bitrateMbps * 1_000_000;
 
         // Screen capture engine
         _screenCapture = new ScreenCaptureEngine(_clock, _frameQueue, targetFps);
@@ -94,12 +102,6 @@ public sealed class RecordingSession : IDisposable
 
         // Video encoder (FFmpegEncoder = Phase 1 production implementation)
         _encoder = new FFmpegEncoder();
-        _encoder.Initialize(
-            outputPath:  Path.Combine(_outputDir, SessionStoragePaths.ScreenVideoFileName),
-            width:       captureItem.Size.Width,
-            height:      captureItem.Size.Height,
-            fps:         targetFps,
-            bitrateBps:  bitrateMbps * 1_000_000);
 
         // Webcam capture (optional)
         if (!string.IsNullOrEmpty(webcamDeviceId))
@@ -144,6 +146,8 @@ public sealed class RecordingSession : IDisposable
         if (IsRecording) return;
 
         _recordingCaptureIntent = recordingCaptureIntent?.Clone();
+        _appliedRecordingRegion = ResolveAppliedRecordingRegion(recordingRegion, _recordingCaptureIntent);
+        _selectedRegionAppliedToPrimaryMedia = _recordingCaptureIntent is not null && _appliedRecordingRegion is not null;
         _startTime = DateTime.UtcNow;
         _lifecycleMarkerStore.Save(_outputDir, new RecordingLifecycleMarker
         {
@@ -171,7 +175,8 @@ public sealed class RecordingSession : IDisposable
                 runtimeMediaSources,
                 RecordingRuntimeDocument.PendingFinalizeState,
                 durationMs: null,
-                _recordingCaptureIntent));
+                _recordingCaptureIntent,
+                _selectedRegionAppliedToPrimaryMedia));
 
         // Pre-warm webcam BEFORE starting the shared clock so that when
         // _nextFrameTicks is set inside StartCapturingAsync(), ElapsedTicks == 0.
@@ -192,6 +197,14 @@ public sealed class RecordingSession : IDisposable
 
         // Start shared clock — all threads derive timestamps from this point
         _clock.Start();
+
+        ConfigurePrimaryCaptureForRecording(_appliedRecordingRegion);
+        _encoder!.Initialize(
+            outputPath: Path.Combine(_outputDir, SessionStoragePaths.ScreenVideoFileName),
+            width: _screenCapture!.CaptureSize.Width,
+            height: _screenCapture.CaptureSize.Height,
+            fps: _targetFps,
+            bitrateBps: _bitrateBps);
 
         // Start encoder consumer on a dedicated background task
         _encoderTask = Task.Run(() =>
@@ -229,6 +242,8 @@ public sealed class RecordingSession : IDisposable
     {
         if (!IsRecording) return;
 
+        bool completedSuccessfully = false;
+
         _lifecycleMarkerStore.Save(_outputDir, new RecordingLifecycleMarker
         {
             State = RecordingLifecycleState.Finalizing,
@@ -236,88 +251,106 @@ public sealed class RecordingSession : IDisposable
             RecordingStartTimeUtc = _startTime,
         });
 
-        // Stop all producers first
-        _screenCapture!.StopCapture();
-        _cursorTracker!.Stop();
-        _clickTracker!.Stop();
-        _keyboardTracker!.Stop();
-        if (_webcam != null)
-            await _webcam.StopAsync();   // must await before FinalizeFile() writes MP4
-        _systemAudio!.Stop();
-        _micAudio!.Stop();
+        try
+        {
+            // Stop all producers first
+            _screenCapture!.StopCapture();
+            _cursorTracker!.Stop();
+            _clickTracker!.Stop();
+            _keyboardTracker!.Stop();
+            if (_webcam != null)
+                await _webcam.StopAsync();   // must await before FinalizeFile() writes MP4
+            _systemAudio!.Stop();
+            _micAudio!.Stop();
 
-        // Signal the encoder queue that no more frames are coming, then drain it
-        _frameQueue!.CompleteAdding();
-        if (_encoderTask is not null)
-            await _encoderTask;
+            // Signal the encoder queue that no more frames are coming, then drain it
+            _frameQueue!.CompleteAdding();
+            if (_encoderTask is not null)
+                await _encoderTask;
 
-        // Flush and finalize the MP4 (waits for ffmpeg to finish)
-        _encoder!.FinalizeFile();
+            // Flush and finalize the MP4 (waits for ffmpeg to finish)
+            _encoder!.FinalizeFile();
 
-        // Stop the shared clock
-        _clock.Stop();
+            // Stop the shared clock
+            _clock.Stop();
 
-        // Write all metadata/event JSON files
-        var writer = new SessionOutputWriter();
-        SessionMediaSourcesDocument mediaSources = BuildRecordedMediaSources(includeWebcam: _webcam is not null);
+            // Write all metadata/event JSON files
+            var writer = new SessionOutputWriter();
+            SessionMediaSourcesDocument mediaSources = BuildRecordedMediaSources(includeWebcam: _webcam is not null);
 
-        writer.WriteCursorEvents(
-            Path.Combine(_outputDir, "cursor_events.json"),
-            _cursorTracker.Samples,
-            _clock);
+            writer.WriteCursorEvents(
+                Path.Combine(_outputDir, "cursor_events.json"),
+                BuildPersistedCursorSamples(),
+                _clock);
 
-        writer.WriteClickEvents(
-            Path.Combine(_outputDir, "click_events.json"),
-            _clickTracker.Events,
-            _clock);
+            writer.WriteClickEvents(
+                Path.Combine(_outputDir, "click_events.json"),
+                BuildPersistedClickEvents(),
+                _clock);
 
-        writer.WriteKeyboardEvents(
-            Path.Combine(_outputDir, "keyboard_events.json"),
-            _keyboardTracker!.Events,
-            _clock);
+            writer.WriteKeyboardEvents(
+                Path.Combine(_outputDir, "keyboard_events.json"),
+                _keyboardTracker!.Events,
+                _clock);
 
-        writer.WriteSessionMetadata(
-            Path.Combine(_outputDir, SessionStoragePaths.SessionMetadataFileName),
-            new SessionMetadata
+            writer.WriteSessionMetadata(
+                Path.Combine(_outputDir, SessionStoragePaths.SessionMetadataFileName),
+                new SessionMetadata
+                {
+                    Width                        = _screenCapture.CaptureSize.Width,
+                    Height                       = _screenCapture.CaptureSize.Height,
+                    TargetFps                    = _targetFps,
+                    TotalFrames                  = _screenCapture.FrameCount,
+                    DroppedFrames                = _screenCapture.DroppedFrames,
+                    DurationMs                   = _clock.Elapsed.TotalMilliseconds,
+                    StartTimeUtc                 = _startTime,
+                    SystemAudioStartOffsetTicks  = _systemAudio.StartOffsetTicks,
+                    MicAudioStartOffsetTicks     = _micAudio.StartOffsetTicks,
+                    ClockFrequency               = HighResolutionClock.Frequency,
+                    SystemAudioCaptured          = _systemAudioCaptured,
+                    MicAudioCaptured             = _micAudioCaptured,
+                    KeyboardEventsCaptured       = true,
+                    KeyboardTypingTelemetryCaptured = true,
+                    WebcamCaptured               = _webcam != null,
+                    WebcamWidth                  = _webcam?.Width  ?? 0,
+                    WebcamHeight                 = _webcam?.Height ?? 0,
+                    WebcamFps                    = _webcam != null ? 30 : 0,
+                    WebcamStartOffsetTicks       = _webcam?.StartOffsetTicks ?? 0,
+                });
+
+            writer.WriteMediaSources(
+                Path.Combine(_outputDir, SessionStoragePaths.MediaSourcesFileName),
+                mediaSources);
+            writer.WriteSessionCapabilities(
+                Path.Combine(_outputDir, SessionStoragePaths.SessionCapabilitiesFileName),
+                SessionMediaSourceResolver.CreateCapabilityDocument(mediaSources));
+            writer.WriteRecordingRuntime(
+                Path.Combine(_outputDir, SessionStoragePaths.RecordingRuntimeFileName),
+                BuildRecordingRuntimeDocument(
+                    mediaSources,
+                    RecordingRuntimeDocument.FinalizedFinalizeState,
+                    _clock.Elapsed.TotalMilliseconds,
+                    _recordingCaptureIntent,
+                    _selectedRegionAppliedToPrimaryMedia));
+
+            completedSuccessfully = true;
+        }
+        finally
+        {
+            IsRecording = false;
+            _recordingCaptureIntent = null;
+            _appliedRecordingRegion = null;
+            _selectedRegionAppliedToPrimaryMedia = false;
+
+            if (!completedSuccessfully)
             {
-                Width                        = _screenCapture.CaptureSize.Width,
-                Height                       = _screenCapture.CaptureSize.Height,
-                TargetFps                    = 60,
-                TotalFrames                  = _screenCapture.FrameCount,
-                DroppedFrames                = _screenCapture.DroppedFrames,
-                DurationMs                   = _clock.Elapsed.TotalMilliseconds,
-                StartTimeUtc                 = _startTime,
-                SystemAudioStartOffsetTicks  = _systemAudio.StartOffsetTicks,
-                MicAudioStartOffsetTicks     = _micAudio.StartOffsetTicks,
-                ClockFrequency               = HighResolutionClock.Frequency,
-                SystemAudioCaptured          = _systemAudioCaptured,
-                MicAudioCaptured             = _micAudioCaptured,
-                KeyboardEventsCaptured       = true,
-                KeyboardTypingTelemetryCaptured = true,
-                WebcamCaptured               = _webcam != null,
-                WebcamWidth                  = _webcam?.Width  ?? 0,
-                WebcamHeight                 = _webcam?.Height ?? 0,
-                WebcamFps                    = _webcam != null ? 30 : 0,
-                WebcamStartOffsetTicks       = _webcam?.StartOffsetTicks ?? 0,
-            });
-
-        writer.WriteMediaSources(
-            Path.Combine(_outputDir, SessionStoragePaths.MediaSourcesFileName),
-            mediaSources);
-        writer.WriteSessionCapabilities(
-            Path.Combine(_outputDir, SessionStoragePaths.SessionCapabilitiesFileName),
-            SessionMediaSourceResolver.CreateCapabilityDocument(mediaSources));
-        writer.WriteRecordingRuntime(
-            Path.Combine(_outputDir, SessionStoragePaths.RecordingRuntimeFileName),
-            BuildRecordingRuntimeDocument(
-                mediaSources,
-                RecordingRuntimeDocument.FinalizedFinalizeState,
-                _clock.Elapsed.TotalMilliseconds,
-                _recordingCaptureIntent));
-
-        IsRecording = false;
-        _recordingCaptureIntent = null;
-        _lifecycleMarkerStore.Delete(_outputDir);
+                _clock.Stop();
+            }
+            else
+            {
+                _lifecycleMarkerStore.Delete(_outputDir);
+            }
+        }
     }
 
     private SessionMediaSourcesDocument BuildRecordedMediaSources(bool includeWebcam)
@@ -332,7 +365,8 @@ public sealed class RecordingSession : IDisposable
         SessionMediaSourcesDocument mediaSources,
         string finalizeState,
         double? durationMs,
-        RecordingCaptureIntentContract? recordingCaptureIntent)
+        RecordingCaptureIntentContract? recordingCaptureIntent,
+        bool selectedRegionAppliedToPrimaryMedia)
     {
         SessionMediaSource screenSource = mediaSources.Sources.First(source =>
             string.Equals(source.Role, SessionMediaSourceResolver.ScreenRole, StringComparison.OrdinalIgnoreCase));
@@ -345,8 +379,11 @@ public sealed class RecordingSession : IDisposable
 
         return new RecordingRuntimeDocument
         {
+            CaptureMode = selectedRegionAppliedToPrimaryMedia
+                ? RecordingRuntimeDocument.RegionCaptureMode
+                : RecordingRuntimeDocument.DisplayCaptureMode,
             RequestedCaptureMode = recordingCaptureIntent is null ? null : RecordingRuntimeDocument.RegionCaptureMode,
-            SelectedRegionAppliedToPrimaryMedia = recordingCaptureIntent is null ? null : false,
+            SelectedRegionAppliedToPrimaryMedia = recordingCaptureIntent is null ? null : selectedRegionAppliedToPrimaryMedia,
             FinalizeState = finalizeState,
             Spans =
             [
@@ -362,6 +399,97 @@ public sealed class RecordingSession : IDisposable
                 },
             ],
         };
+    }
+
+    private void ConfigurePrimaryCaptureForRecording(RecordingRegionContract? recordingRegion)
+    {
+        if (_screenCapture is null)
+            throw new InvalidOperationException("Screen capture is not initialized.");
+
+        if (recordingRegion is null)
+        {
+            _screenCapture.ClearCaptureRegion();
+            return;
+        }
+
+        _screenCapture.ConfigureCaptureRegion(
+            recordingRegion.Left,
+            recordingRegion.Top,
+            recordingRegion.Width,
+            recordingRegion.Height);
+    }
+
+    private RecordingRegionContract? ResolveAppliedRecordingRegion(
+        RecordingRegionContract? recordingRegion,
+        RecordingCaptureIntentContract? recordingCaptureIntent)
+    {
+        if (recordingCaptureIntent is null)
+            return null;
+
+        recordingCaptureIntent.Validate();
+
+        if (_screenCapture is null)
+            throw new InvalidOperationException("Screen capture must be initialized before region capture can start.");
+
+        SizeInt32 sourceSize = _screenCapture.SourceSize;
+        if (recordingRegion is not null
+            && recordingRegion.SourceWidth == sourceSize.Width
+            && recordingRegion.SourceHeight == sourceSize.Height)
+        {
+            recordingRegion.Validate();
+            return recordingCaptureIntent.ToRecordingRegionContract(
+                recordingRegion.SourceDisplayName,
+                sourceSize.Width,
+                sourceSize.Height);
+        }
+
+        return recordingCaptureIntent.ToRecordingRegionContract(
+            recordingRegion?.SourceDisplayName,
+            sourceSize.Width,
+            sourceSize.Height);
+    }
+
+    private IReadOnlyCollection<CursorSample> BuildPersistedCursorSamples()
+    {
+        if (!_selectedRegionAppliedToPrimaryMedia
+            || _appliedRecordingRegion is null
+            || _recordingCaptureIntent is null
+            || _cursorTracker is null)
+        {
+            return _cursorTracker?.Samples ?? Array.Empty<CursorSample>();
+        }
+
+        int offsetX = _recordingCaptureIntent.TargetDisplayVirtualLeft + _appliedRecordingRegion.Left;
+        int offsetY = _recordingCaptureIntent.TargetDisplayVirtualTop + _appliedRecordingRegion.Top;
+        return _cursorTracker.Samples
+            .Select(sample => new CursorSample(
+                sample.X - offsetX,
+                sample.Y - offsetY,
+                sample.CursorType,
+                sample.TimestampTicks))
+            .ToArray();
+    }
+
+    private IReadOnlyCollection<ClickEvent> BuildPersistedClickEvents()
+    {
+        if (!_selectedRegionAppliedToPrimaryMedia
+            || _appliedRecordingRegion is null
+            || _recordingCaptureIntent is null
+            || _clickTracker is null)
+        {
+            return _clickTracker?.Events ?? Array.Empty<ClickEvent>();
+        }
+
+        int offsetX = _recordingCaptureIntent.TargetDisplayVirtualLeft + _appliedRecordingRegion.Left;
+        int offsetY = _recordingCaptureIntent.TargetDisplayVirtualTop + _appliedRecordingRegion.Top;
+        return _clickTracker.Events
+            .Select(clickEvent => new ClickEvent(
+                clickEvent.X - offsetX,
+                clickEvent.Y - offsetY,
+                clickEvent.Button,
+                clickEvent.IsDown,
+                clickEvent.TimestampTicks))
+            .ToArray();
     }
 
     public void Dispose()

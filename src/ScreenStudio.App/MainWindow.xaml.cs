@@ -1,6 +1,11 @@
 using System.Diagnostics;
 using System.Collections.ObjectModel;
 using DrawingIcon = System.Drawing.Icon;
+using DrawingBitmap = System.Drawing.Bitmap;
+using DrawingGraphics = System.Drawing.Graphics;
+using DrawingPixelFormat = System.Drawing.Imaging.PixelFormat;
+using DrawingSize = System.Drawing.Size;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -476,7 +481,7 @@ public sealed partial class MainWindow : Window
             ApplyResolvedRecordingRegionSelection(recordingCaptureIntent, recordingRegion, resolvedRegion);
 
             if (selectionChanged)
-                SetProjectSettingsStatus("Region selection was refreshed for the current display. This build still records the full display and seeds export crop from the selected region.");
+                SetProjectSettingsStatus("Region selection was refreshed for the current display. New region-mode recordings will capture only the selected area.");
         }
 
         _isStartingRecording = true;
@@ -499,7 +504,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            ExportSettings recordingSettings = BuildRecordingStartSettings(recordingRegion);
+            ExportSettings recordingSettings = BuildRecordingStartSettings(recordingRegion, recordingCaptureIntent);
             await _session.StartRecordingAsync(recordingSettings, recordingRegion, recordingCaptureIntent);
             EnsureStatusTimerRunning();
 
@@ -848,23 +853,26 @@ public sealed partial class MainWindow : Window
         IReadOnlyList<DisplayMonitorSnapshot> displays = DisplayMonitorCatalog.Enumerate();
         Int32Rect virtualBounds = DisplayMonitorCatalog.GetVirtualBounds(displays);
         RegionPickerResult result;
+        string? pickerBackgroundPath = null;
 
         try
         {
-            if (_windowHandle != nint.Zero)
-                HotkeyNativeMethods.ShowWindow(_windowHandle, HotkeyNativeMethods.SW_MINIMIZE);
-
-            await Task.Delay(150);
+            SetMainWindowExcludedFromCapture(true);
+            await Task.Delay(50);
+            pickerBackgroundPath = CaptureRegionPickerBackground(virtualBounds);
 
             var picker = new RegionPickerWindow(
                 targetDisplay,
                 virtualBounds,
-                _selectedRecordingRegionRect);
+                _selectedRecordingRegionRect,
+                pickerBackgroundPath);
 
             result = await picker.PickAsync();
         }
         finally
         {
+            SetMainWindowExcludedFromCapture(false);
+            TryDeleteTemporaryFile(pickerBackgroundPath);
             RestoreAndActivateWindow();
         }
 
@@ -881,8 +889,64 @@ public sealed partial class MainWindow : Window
             _selectedCaptureItem.Size.Width,
             _selectedCaptureItem.Size.Height);
         ApplyResolvedRecordingRegionSelection(captureIntent, recordingRegion, recordingRegion.ToNormalizedRect());
-        SetProjectSettingsStatus("Region selected. This build still records the full display and will seed export crop from the selected region.");
+        SetProjectSettingsStatus("Region selected. New region-mode recordings will capture only the selected area.");
         RefreshRecordingRegionUi();
+    }
+
+    private static string CaptureRegionPickerBackground(Int32Rect virtualBounds)
+    {
+        string path = Path.Combine(
+            Path.GetTempPath(),
+            $"screenstudio-region-picker-{Guid.NewGuid():N}.png");
+
+        using DrawingBitmap bitmap = CaptureVirtualDesktopBitmap(virtualBounds);
+        bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        return path;
+    }
+
+    private static DrawingBitmap CaptureVirtualDesktopBitmap(Int32Rect bounds)
+    {
+        var bitmap = new DrawingBitmap(bounds.Width, bounds.Height, DrawingPixelFormat.Format32bppArgb);
+        using DrawingGraphics graphics = DrawingGraphics.FromImage(bitmap);
+        graphics.CopyFromScreen(
+            bounds.X,
+            bounds.Y,
+            0,
+            0,
+            new DrawingSize(bounds.Width, bounds.Height),
+            System.Drawing.CopyPixelOperation.SourceCopy);
+        return bitmap;
+    }
+
+    private static void TryDeleteTemporaryFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return;
+
+        try
+        {
+            File.Delete(path);
+        }
+        catch
+        {
+            // Best-effort cleanup for the temporary picker screenshot.
+        }
+    }
+
+    private void SetMainWindowExcludedFromCapture(bool exclude)
+    {
+        if (_windowHandle == nint.Zero)
+            return;
+
+        uint affinity = exclude
+            ? HotkeyNativeMethods.WDA_EXCLUDEFROMCAPTURE
+            : HotkeyNativeMethods.WDA_NONE;
+
+        if (!HotkeyNativeMethods.SetWindowDisplayAffinity(_windowHandle, affinity))
+        {
+            int error = Marshal.GetLastWin32Error();
+            Debug.WriteLine($"[MainWindow] SetWindowDisplayAffinity({affinity}) failed with {error}.");
+        }
     }
 
     private void OnClearRecordingAreaClick(object sender, RoutedEventArgs e)
@@ -955,7 +1019,7 @@ public sealed partial class MainWindow : Window
 
             if (showStatus && selectionChanged)
             {
-                SetProjectSettingsStatus("Region selection was refreshed for the current display. This build still records the full display and seeds export crop from the selected region.");
+                SetProjectSettingsStatus("Region selection was refreshed for the current display. New region-mode recordings will capture only the selected area.");
             }
 
             return;
@@ -966,12 +1030,14 @@ public sealed partial class MainWindow : Window
             SetProjectSettingsStatus(failureMessage ?? "Selected region was cleared because it no longer matches the chosen capture source.");
     }
 
-    private ExportSettings BuildRecordingStartSettings(RecordingRegionContract? recordingRegion)
+    private ExportSettings BuildRecordingStartSettings(
+        RecordingRegionContract? recordingRegion,
+        RecordingCaptureIntentContract? recordingCaptureIntent)
     {
         ExportSettings settings = _preRecordingSettings.Clone();
         settings.CropRegion = new CropRegionSettings();
 
-        if (recordingRegion is not null)
+        if (recordingRegion is not null && recordingCaptureIntent is null)
             settings.CropRegion = recordingRegion.ToCropRegionSettings();
 
         return settings;
@@ -1136,6 +1202,33 @@ public sealed partial class MainWindow : Window
         int top = Math.Clamp((int)Math.Round(normalizedRegion.Top * displayHeight), 0, displayHeight - 1);
         int right = Math.Clamp((int)Math.Round(normalizedRegion.Right * displayWidth), left + 1, displayWidth);
         int bottom = Math.Clamp((int)Math.Round(normalizedRegion.Bottom * displayHeight), top + 1, displayHeight);
+        return NormalizeToEncoderSafeRect(left, top, right, bottom, displayWidth, displayHeight);
+    }
+
+    private static Int32Rect NormalizeToEncoderSafeRect(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int displayWidth,
+        int displayHeight)
+    {
+        if (((right - left) & 1) != 0)
+        {
+            if (right < displayWidth)
+                right++;
+            else if (left > 0)
+                left--;
+        }
+
+        if (((bottom - top) & 1) != 0)
+        {
+            if (bottom < displayHeight)
+                bottom++;
+            else if (top > 0)
+                top--;
+        }
+
         return new Int32Rect(left, top, right - left, bottom - top);
     }
 
@@ -1280,7 +1373,7 @@ public sealed partial class MainWindow : Window
         ApplyResolvedRecordingRegionSelection(captureIntent, contract, contract.ToNormalizedRect());
 
         if (updateStatus)
-            SetProjectSettingsStatus("Region selected. This build still records the full display and seeds export crop from the selected region.");
+            SetProjectSettingsStatus("Region selected. New region-mode recordings will capture only the selected area.");
     }
 
     private string BuildRecordingRegionStatusText()
@@ -1289,14 +1382,14 @@ public sealed partial class MainWindow : Window
             return "Recording mode: full display.";
 
         if (_selectedCaptureItem is null)
-            return "Region mode is on. Pick a capture target, then choose a region. This build still records the full display and seeds export crop from the selected region.";
+            return "Region mode is on. Pick a capture target, then choose a region. New region-mode recordings will capture only the selected area.";
 
         if (_recordingRegionContract is not null)
         {
-            return $"Region mode selected: {_recordingRegionContract.Left},{_recordingRegionContract.Top} - {_recordingRegionContract.Right},{_recordingRegionContract.Bottom} ({_recordingRegionContract.Width} x {_recordingRegionContract.Height}px). This build still records the full display and seeds export crop from the selected region.";
+            return $"Region mode selected: {_recordingRegionContract.Left},{_recordingRegionContract.Top} - {_recordingRegionContract.Right},{_recordingRegionContract.Bottom} ({_recordingRegionContract.Width} x {_recordingRegionContract.Height}px). New region-mode recordings will capture only the selected area.";
         }
 
-        return "Region mode is on. Choose Region before starting recording. This build still records the full display and seeds export crop from the selected region.";
+        return "Region mode is on. Choose Region before starting recording. New region-mode recordings will capture only the selected area.";
     }
 
     private void OnPreviewSurfaceSizeChanged(object sender, SizeChangedEventArgs e)

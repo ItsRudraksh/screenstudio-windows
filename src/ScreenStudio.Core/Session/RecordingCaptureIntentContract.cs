@@ -55,6 +55,7 @@ public sealed class RecordingCaptureIntentContract
         int top = Math.Clamp((int)Math.Round(NormalizedTop * sourceHeight), 0, sourceHeight - 1);
         int right = Math.Clamp((int)Math.Round(NormalizedRight * sourceWidth), left + 1, sourceWidth);
         int bottom = Math.Clamp((int)Math.Round(NormalizedBottom * sourceHeight), top + 1, sourceHeight);
+        (left, top, right, bottom) = NormalizeToEncoderSafeBounds(left, top, right, bottom, sourceWidth, sourceHeight);
 
         return new RecordingRegionContract
         {
@@ -66,6 +67,33 @@ public sealed class RecordingCaptureIntentContract
             Width = right - left,
             Height = bottom - top,
         };
+    }
+
+    private static (int Left, int Top, int Right, int Bottom) NormalizeToEncoderSafeBounds(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int sourceWidth,
+        int sourceHeight)
+    {
+        if (((right - left) & 1) != 0)
+        {
+            if (right < sourceWidth)
+                right++;
+            else if (left > 0)
+                left--;
+        }
+
+        if (((bottom - top) & 1) != 0)
+        {
+            if (bottom < sourceHeight)
+                bottom++;
+            else if (top > 0)
+                top--;
+        }
+
+        return (left, top, right, bottom);
     }
 
     public void Validate()

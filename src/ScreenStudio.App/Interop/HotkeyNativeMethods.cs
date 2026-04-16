@@ -19,6 +19,8 @@ internal static class HotkeyNativeMethods
     internal const int SW_SHOW = 5;
     internal const int SW_MINIMIZE = 6;
     internal const int SW_RESTORE = 9;
+    internal const uint WDA_NONE = 0x00000000;
+    internal const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
     internal static readonly nint ICON_SMALL = 0;
     internal static readonly nint ICON_BIG = 1;
@@ -70,6 +72,10 @@ internal static class HotkeyNativeMethods
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool IsWindowVisible(nint hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetWindowDisplayAffinity(nint hWnd, uint dwAffinity);
 
     [DllImport("user32.dll", SetLastError = false)]
     internal static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);

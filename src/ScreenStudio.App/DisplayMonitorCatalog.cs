@@ -54,53 +54,95 @@ internal static class DisplayMonitorCatalog
     public static bool TryResolveForCaptureItem(GraphicsCaptureItem item, out DisplayMonitorSnapshot snapshot)
     {
         IReadOnlyList<DisplayMonitorSnapshot> displays = Enumerate();
+        return TryResolveForCaptureItem(displays, item.DisplayName, item.Size.Width, item.Size.Height, out snapshot);
+    }
+
+    internal static bool TryResolveForCaptureItem(
+        IReadOnlyList<DisplayMonitorSnapshot> displays,
+        string? displayName,
+        int width,
+        int height,
+        out DisplayMonitorSnapshot snapshot)
+    {
         if (displays.Count == 0)
         {
             snapshot = default;
             return false;
         }
 
-        string? displayName = item.DisplayName;
-        int width = item.Size.Width;
-        int height = item.Size.Height;
-
-        DisplayMonitorSnapshot? exactNameAndSize = displays.FirstOrDefault(display =>
-            string.Equals(display.FriendlyName, displayName, StringComparison.OrdinalIgnoreCase)
-            && display.Width == width
-            && display.Height == height);
-        if (exactNameAndSize.HasValue)
-        {
-            snapshot = exactNameAndSize.Value;
-            return true;
-        }
-
-        DisplayMonitorSnapshot? exactName = displays.FirstOrDefault(display =>
-            string.Equals(display.FriendlyName, displayName, StringComparison.OrdinalIgnoreCase));
-        if (exactName.HasValue)
-        {
-            snapshot = exactName.Value;
-            return true;
-        }
-
         List<DisplayMonitorSnapshot> exactSizeMatches = displays
             .Where(display => display.Width == width && display.Height == height)
             .ToList();
+
+        if (TryGetSingleDisplay(
+            displays,
+            display => string.Equals(display.FriendlyName, displayName, StringComparison.OrdinalIgnoreCase)
+                && display.Width == width
+                && display.Height == height,
+            out snapshot))
+        {
+            return true;
+        }
+
+        if (TryGetSingleDisplay(
+            displays,
+            display => string.Equals(display.DeviceName, displayName, StringComparison.OrdinalIgnoreCase)
+                && display.Width == width
+                && display.Height == height,
+            out snapshot))
+        {
+            return true;
+        }
+
+        if (TryGetSingleDisplay(
+            displays,
+            display => string.Equals(display.FriendlyName, displayName, StringComparison.OrdinalIgnoreCase),
+            out snapshot))
+        {
+            return true;
+        }
+
+        if (TryGetSingleDisplay(
+            displays,
+            display => string.Equals(display.DeviceName, displayName, StringComparison.OrdinalIgnoreCase),
+            out snapshot))
+        {
+            return true;
+        }
+
         if (exactSizeMatches.Count == 1)
         {
             snapshot = exactSizeMatches[0];
             return true;
         }
 
-        DisplayMonitorSnapshot? primarySizeMatch = exactSizeMatches.FirstOrDefault(display => display.IsPrimary);
-        if (primarySizeMatch.HasValue)
+        List<DisplayMonitorSnapshot> primarySizeMatches = exactSizeMatches
+            .Where(display => display.IsPrimary)
+            .ToList();
+        if (primarySizeMatches.Count == 1)
         {
-            snapshot = primarySizeMatch.Value;
+            snapshot = primarySizeMatches[0];
             return true;
         }
 
-        DisplayMonitorSnapshot? primary = displays.FirstOrDefault(display => display.IsPrimary);
-        snapshot = primary ?? displays[0];
-        return true;
+        snapshot = default;
+        return false;
+    }
+
+    private static bool TryGetSingleDisplay(
+        IReadOnlyList<DisplayMonitorSnapshot> displays,
+        Func<DisplayMonitorSnapshot, bool> predicate,
+        out DisplayMonitorSnapshot snapshot)
+    {
+        List<DisplayMonitorSnapshot> matches = displays.Where(predicate).ToList();
+        if (matches.Count == 1)
+        {
+            snapshot = matches[0];
+            return true;
+        }
+
+        snapshot = default;
+        return false;
     }
 
     private static bool TryCreateSnapshot(nint monitor, out DisplayMonitorSnapshot snapshot)

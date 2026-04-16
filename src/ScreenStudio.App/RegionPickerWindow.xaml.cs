@@ -2,6 +2,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using ScreenStudio.Core.Export;
 using ScreenStudio.Core.Models;
 using ScreenStudio.Core.Session;
@@ -16,6 +17,7 @@ internal sealed partial class RegionPickerWindow : Window
     private readonly DisplayMonitorSnapshot _targetDisplay;
     private readonly Int32Rect _virtualBounds;
     private readonly OutputRectF? _initialRegion;
+    private readonly string? _backgroundImagePath;
     private readonly TaskCompletionSource<RegionPickerResult> _completionSource = new();
     private bool _isDragging;
     private Point _dragStartPoint;
@@ -23,19 +25,25 @@ internal sealed partial class RegionPickerWindow : Window
     private OutputRectF? _previewRegion;
     private bool _finalized;
 
-    public RegionPickerWindow(DisplayMonitorSnapshot targetDisplay, Int32Rect virtualBounds, OutputRectF? initialRegion)
+    public RegionPickerWindow(
+        DisplayMonitorSnapshot targetDisplay,
+        Int32Rect virtualBounds,
+        OutputRectF? initialRegion,
+        string? backgroundImagePath)
     {
         _targetDisplay = targetDisplay;
         _virtualBounds = virtualBounds;
         _initialRegion = initialRegion;
+        _backgroundImagePath = backgroundImagePath;
 
         InitializeComponent();
         Closed += OnWindowClosed;
 
         InstructionTitleText.Text = $"Choose a recording region on {_targetDisplay.FriendlyName}";
-        InstructionBodyText.Text = "Drag on the highlighted display to select the region. This build still records the full display and will seed export crop from the selected region.";
+        InstructionBodyText.Text = "Drag on the highlighted display to select the region. Region mode records only the selected area. Press Enter to confirm or Esc to cancel.";
 
         ConfigureWindowBounds();
+        ApplyBackgroundImage();
         ApplyInitialRegion();
         UpdateTargetDisplayOutline();
         RefreshSelectionPresentation();
@@ -60,6 +68,17 @@ internal sealed partial class RegionPickerWindow : Window
     {
         if (_initialRegion.HasValue)
             _selectedRegion = NormalizeRegion(_initialRegion.Value);
+    }
+
+    private void ApplyBackgroundImage()
+    {
+        if (string.IsNullOrWhiteSpace(_backgroundImagePath))
+            return;
+
+        if (!File.Exists(_backgroundImagePath))
+            return;
+
+        BackgroundImage.Source = new BitmapImage(new Uri(_backgroundImagePath));
     }
 
     private void UpdateTargetDisplayOutline()
@@ -157,6 +176,10 @@ internal sealed partial class RegionPickerWindow : Window
             return;
 
         _isDragging = false;
+
+        if (_previewRegion.HasValue && IsLargeEnough(_previewRegion.Value))
+            _selectedRegion = NormalizeRegion(_previewRegion.Value);
+
         _previewRegion = null;
         SelectionCanvas.ReleasePointerCaptures();
         RefreshSelectionPresentation();
@@ -259,6 +282,33 @@ internal sealed partial class RegionPickerWindow : Window
         int top = Math.Clamp((int)Math.Round(region.Top * _targetDisplay.Height), 0, _targetDisplay.Height - 1);
         int right = Math.Clamp((int)Math.Round(region.Right * _targetDisplay.Width), left + 1, _targetDisplay.Width);
         int bottom = Math.Clamp((int)Math.Round(region.Bottom * _targetDisplay.Height), top + 1, _targetDisplay.Height);
+        return NormalizeToEncoderSafeRect(left, top, right, bottom, _targetDisplay.Width, _targetDisplay.Height);
+    }
+
+    private static Int32Rect NormalizeToEncoderSafeRect(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int displayWidth,
+        int displayHeight)
+    {
+        if (((right - left) & 1) != 0)
+        {
+            if (right < displayWidth)
+                right++;
+            else if (left > 0)
+                left--;
+        }
+
+        if (((bottom - top) & 1) != 0)
+        {
+            if (bottom < displayHeight)
+                bottom++;
+            else if (top > 0)
+                top--;
+        }
+
         return new Int32Rect(left, top, right - left, bottom - top);
     }
 

@@ -73,7 +73,9 @@ public sealed class RecordingRuntimeDocument
         if (!string.Equals(document.TimelineModel, SingleSpanTimelineModel, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unsupported recording timeline model '{document.TimelineModel}'.");
 
-        if (!string.Equals(document.CaptureMode, DisplayCaptureMode, StringComparison.OrdinalIgnoreCase))
+        bool isDisplayCapture = string.Equals(document.CaptureMode, DisplayCaptureMode, StringComparison.OrdinalIgnoreCase);
+        bool isRegionCapture = string.Equals(document.CaptureMode, RegionCaptureMode, StringComparison.OrdinalIgnoreCase);
+        if (!isDisplayCapture && !isRegionCapture)
             throw new InvalidDataException($"Unsupported recording capture mode '{document.CaptureMode}'.");
 
         if (!string.IsNullOrWhiteSpace(document.RequestedCaptureMode)
@@ -99,7 +101,7 @@ public sealed class RecordingRuntimeDocument
             SchemaVersion = document.SchemaVersion,
             RuntimeGeneration = CurrentRuntimeGeneration,
             TimelineModel = SingleSpanTimelineModel,
-            CaptureMode = DisplayCaptureMode,
+            CaptureMode = isRegionCapture ? RegionCaptureMode : DisplayCaptureMode,
             RequestedCaptureMode = string.Equals(document.RequestedCaptureMode, RegionCaptureMode, StringComparison.OrdinalIgnoreCase)
                 ? RegionCaptureMode
                 : null,
