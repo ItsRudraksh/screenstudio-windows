@@ -16,6 +16,7 @@ public sealed class RecordingSessionData
     public required string? WebcamVideoPath { get; init; }
     public required ResolvedSessionMedia Media { get; init; }
     public required ResolvedSessionCapabilities Capabilities { get; init; }
+    public RecordingRuntimeDocument? RecordingRuntime { get; init; }
     public required SessionMetadata Metadata { get; init; }
     public required ExportSettings? InitialExportSettings { get; init; }
     public required RecordingRegionContract? RecordingRegion { get; init; }
@@ -70,6 +71,7 @@ public static class SessionLoader
         string? webcamVideoPath = TryGetContinuousPath(media.WebcamSource);
         string? systemAudioPath = TryGetContinuousPath(media.SystemAudioSource);
         string? micAudioPath = TryGetContinuousPath(media.MicrophoneAudioSource);
+        RecordingRuntimeDocument? recordingRuntime = TryLoadRecordingRuntime(sessionDir);
 
         SessionProjectSettingsDocument? projectSettings = TryLoadSessionProjectSettings(sessionDir);
         TimelineEditDocument timelineEdits = TimelineEditDocument.LoadOrDefault(sessionDir, metadata.DurationMs);
@@ -97,6 +99,7 @@ public static class SessionLoader
             WebcamVideoPath = webcamVideoPath,
             Media = media,
             Capabilities = media.Capabilities,
+            RecordingRuntime = recordingRuntime,
             Metadata        = metadata,
             InitialExportSettings = projectSettings?.InitialExportSettings.Clone(),
             RecordingRegion = projectSettings?.RecordingRegion?.Clone(),
@@ -115,6 +118,14 @@ public static class SessionLoader
     {
         if (media.PrimaryScreenSource?.TryGetContinuousPath(out string? videoPath) == true && videoPath is not null)
             return videoPath;
+
+        if (media.PrimaryScreenSource is not null
+            && media.Capabilities.HasSegmentedMedia
+            && !media.Capabilities.SupportsContinuousPrimaryVideo)
+        {
+            throw new InvalidDataException(
+                $"Primary screen source uses segmented media that this build cannot open yet: {sessionDir}");
+        }
 
         throw new FileNotFoundException(
             $"No continuous primary screen source is available for session: {sessionDir}",
@@ -137,6 +148,22 @@ public static class SessionLoader
         try
         {
             return SessionProjectSettingsDocument.Load(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static RecordingRuntimeDocument? TryLoadRecordingRuntime(string sessionDir)
+    {
+        string path = RecordingRuntimeDocument.GetPath(sessionDir);
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            return RecordingRuntimeDocument.Load(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
         {

@@ -175,6 +175,58 @@ public sealed class SessionLibraryDiscoveryServiceTests
     }
 
     [Fact]
+    public void Discover_ReturnsIncomplete_WhenPrimaryVideoUsesSegmentedMedia()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        File.WriteAllBytes(Path.Combine(sessionDir, "screen-part-1.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(sessionDir, "screen-part-2.mp4"), Array.Empty<byte>());
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 4_000, width: 1920, height: 1080);
+
+        new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                new SessionMediaSource
+                {
+                    Id = "screen-recording",
+                    Role = SessionMediaSourceResolver.ScreenRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            RelativePath = "screen-part-1.mp4",
+                            StartMs = 0,
+                        },
+                        new SessionMediaSegment
+                        {
+                            RelativePath = "screen-part-2.mp4",
+                            StartMs = 2000,
+                        },
+                    ],
+                },
+            ],
+        }.Save(sessionDir);
+        new SessionCapabilitiesDocument
+        {
+            Media = new SessionMediaCapabilityFlags
+            {
+                UsesMediaSourceManifest = true,
+                HasRecordedMedia = true,
+                HasSegmentedMedia = true,
+            },
+        }.Save(sessionDir);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.False(entry.CanOpen);
+        Assert.Equal("Primary video uses segmented media not supported by this build yet.", entry.StatusDetail);
+    }
+
+    [Fact]
     public void IsSessionDirectoryOpenable_ReturnsTrue_ForValidSession()
     {
         using var temp = new TemporaryDirectory();

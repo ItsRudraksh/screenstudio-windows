@@ -13,6 +13,7 @@ public static class SessionStoragePaths
     public const string SessionMetadataFileName = "session_metadata.json";
     public const string SessionCapabilitiesFileName = "session_capabilities.json";
     public const string MediaSourcesFileName = "media_sources.json";
+    public const string RecordingRuntimeFileName = "recording_runtime.json";
     public const string RecordingLifecycleFileName = "recording_lifecycle.json";
     public const string WebcamVideoFileName = "webcam.mp4";
     public const string SystemAudioFileName = "system_audio.wav";
@@ -48,6 +49,9 @@ public static class SessionStoragePaths
     public static string GetRecordingLifecyclePath(string sessionDir)
         => Path.Combine(sessionDir, RecordingLifecycleFileName);
 
+    public static string GetRecordingRuntimePath(string sessionDir)
+        => Path.Combine(sessionDir, RecordingRuntimeFileName);
+
     public static string GetImportedMediaDirectory(string sessionDir)
         => Path.Combine(sessionDir, ImportedMediaFolderName);
 
@@ -70,6 +74,7 @@ public static class SessionStoragePaths
             || string.Equals(fileName, SessionMetadataFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SessionCapabilitiesFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, MediaSourcesFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, RecordingRuntimeFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, RecordingLifecycleFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, WebcamVideoFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SystemAudioFileName, StringComparison.OrdinalIgnoreCase)

@@ -128,13 +128,16 @@ public sealed class SessionLibraryDiscoveryService
         }
 
         bool hasVideo = media?.HasOpenablePrimaryVideo == true;
+        bool hasUnsupportedSegmentedPrimary = media?.PrimaryScreenSource is not null
+            && media.Capabilities.HasSegmentedMedia
+            && !media.Capabilities.SupportsContinuousPrimaryVideo;
         var status = ResolveStatus(hasVideo, metadata, metadataUnreadable, lifecycleMarkerUnreadable, mediaUnreadable);
         return new SessionLibraryEntry
         {
             SessionDir = sessionDir,
             SessionId = Path.GetFileName(sessionDir),
             Status = status,
-            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable, lifecycleMarker, lifecycleMarkerUnreadable, mediaUnreadable),
+            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable, lifecycleMarker, lifecycleMarkerUnreadable, mediaUnreadable, hasUnsupportedSegmentedPrimary),
             SortTimestampUtc = metadata?.StartTimeUtc.ToUniversalTime()
                 ?? lifecycleMarker?.RecordingStartTimeUtc?.ToUniversalTime()
                 ?? lifecycleMarker?.UpdatedUtc.ToUniversalTime()
@@ -178,7 +181,8 @@ public sealed class SessionLibraryDiscoveryService
         bool metadataUnreadable,
         RecordingLifecycleMarker? lifecycleMarker,
         bool lifecycleMarkerUnreadable,
-        bool mediaUnreadable)
+        bool mediaUnreadable,
+        bool hasUnsupportedSegmentedPrimary)
     {
         return status switch
         {
@@ -186,6 +190,7 @@ public sealed class SessionLibraryDiscoveryService
             SessionLibraryEntryStatus.Corrupt when metadataUnreadable => "session_metadata.json could not be read.",
             SessionLibraryEntryStatus.Corrupt when lifecycleMarkerUnreadable => "recording_lifecycle.json could not be read.",
             SessionLibraryEntryStatus.Corrupt when mediaUnreadable => "Session media manifest could not be read.",
+            SessionLibraryEntryStatus.Incomplete when hasUnsupportedSegmentedPrimary => "Primary video uses segmented media not supported by this build yet.",
             SessionLibraryEntryStatus.Incomplete when lifecycleMarker is not null => BuildInterruptedStatusDetail(lifecycleMarker.State, hasVideo, hasMetadata),
             SessionLibraryEntryStatus.Incomplete when !hasVideo && !hasMetadata => "Missing primary video and session metadata.",
             SessionLibraryEntryStatus.Incomplete when !hasVideo => "Missing primary video.",

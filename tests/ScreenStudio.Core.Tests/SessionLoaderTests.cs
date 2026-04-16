@@ -157,6 +157,93 @@ public sealed class SessionLoaderTests
         Assert.True(loaded.Capabilities.HasImportedMedia);
     }
 
+    [Fact]
+    public void Load_PopulatesRecordingRuntime_WhenRuntimeDocumentExists()
+    {
+        using var temp = new TemporarySessionDirectory();
+        WriteSessionSkeleton(temp.Path);
+        new RecordingRuntimeDocument
+        {
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        }.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.NotNull(loaded.RecordingRuntime);
+        Assert.Equal(RecordingRuntimeDocument.FinalizedFinalizeState, loaded.RecordingRuntime!.FinalizeState);
+        Assert.Single(loaded.RecordingRuntime.Spans);
+    }
+
+    [Fact]
+    public void Load_IgnoresCorruptRecordingRuntime_WhenPrimaryMediaRemainsOpenable()
+    {
+        using var temp = new TemporarySessionDirectory();
+        WriteSessionSkeleton(temp.Path);
+        File.WriteAllText(RecordingRuntimeDocument.GetPath(temp.Path), "{ broken json");
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.Null(loaded.RecordingRuntime);
+        Assert.Equal(Path.Combine(temp.Path, "screen.mp4"), loaded.ScreenVideoPath);
+    }
+
+    [Fact]
+    public void Load_ThrowsClearError_WhenPrimaryScreenUsesSegmentedMedia()
+    {
+        using var temp = new TemporarySessionDirectory();
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-1.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-2.mp4"), Array.Empty<byte>());
+        File.WriteAllText(
+            Path.Combine(temp.Path, "session_metadata.json"),
+            JsonSerializer.Serialize(new SessionMetadata
+            {
+                Width = 1920,
+                Height = 1080,
+                TargetFps = 60,
+                DurationMs = 2_000,
+                TotalFrames = 120,
+            }, JsonOptions));
+
+        new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                new SessionMediaSource
+                {
+                    Id = "screen-recording",
+                    Role = SessionMediaSourceResolver.ScreenRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            RelativePath = "screen-part-1.mp4",
+                            StartMs = 0,
+                        },
+                        new SessionMediaSegment
+                        {
+                            RelativePath = "screen-part-2.mp4",
+                            StartMs = 1000,
+                        },
+                    ],
+                },
+            ],
+        }.Save(temp.Path);
+
+        var ex = Assert.Throws<InvalidDataException>(() => SessionLoader.Load(temp.Path));
+        Assert.Contains("segmented media", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void WriteSessionSkeleton(string sessionDir)
     {
         File.WriteAllBytes(Path.Combine(sessionDir, "screen.mp4"), Array.Empty<byte>());
