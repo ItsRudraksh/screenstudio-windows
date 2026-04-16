@@ -3,7 +3,9 @@ namespace ScreenStudio.Core.Session;
 public static class SessionStoragePaths
 {
     public const string DefaultRootFolderName = "ScreenStudio";
+    public const string ImportedMediaFolderName = "media";
     public const string ScreenVideoFileName = "screen.mp4";
+    public const string ImportedPrimaryVideoBaseFileName = "primary";
     public const string SessionMetadataFileName = "session_metadata.json";
     public const string SessionCapabilitiesFileName = "session_capabilities.json";
     public const string MediaSourcesFileName = "media_sources.json";
@@ -36,9 +38,25 @@ public static class SessionStoragePaths
     public static string GetRecordingLifecyclePath(string sessionDir)
         => Path.Combine(sessionDir, RecordingLifecycleFileName);
 
+    public static string GetImportedMediaDirectory(string sessionDir)
+        => Path.Combine(sessionDir, ImportedMediaFolderName);
+
+    public static string GetImportedPrimaryVideoRelativePath(string extension)
+    {
+        string normalizedExtension = string.IsNullOrWhiteSpace(extension)
+            ? ".mp4"
+            : extension.StartsWith(".", StringComparison.Ordinal) ? extension : $".{extension}";
+
+        return Path.Combine(ImportedMediaFolderName, $"{ImportedPrimaryVideoBaseFileName}{normalizedExtension.ToLowerInvariant()}");
+    }
+
+    public static string GetImportedPrimaryVideoPath(string sessionDir, string extension)
+        => Path.Combine(sessionDir, GetImportedPrimaryVideoRelativePath(extension));
+
     public static bool IsKnownSessionArtifact(string fileName)
     {
         return string.Equals(fileName, ScreenVideoFileName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, ImportedMediaFolderName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SessionMetadataFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, SessionCapabilitiesFileName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, MediaSourcesFileName, StringComparison.OrdinalIgnoreCase)

@@ -2598,6 +2598,7 @@ public sealed partial class ExportWindow : Window
     {
         bool hasSystemAudio = _sessionData?.Capabilities.SupportsContinuousSystemAudio == true;
         bool hasMicAudio = _sessionData?.Capabilities.SupportsContinuousMicAudio == true;
+        bool hasImportedPrimaryAudio = _sessionData?.Metadata.ImportedPrimaryAudioAvailable == true;
 
         bool previousSyncState = _isSyncingSettingsUi;
         _isSyncingSettingsUi = true;
@@ -2605,7 +2606,11 @@ public sealed partial class ExportWindow : Window
         {
             SystemAudioToggle.IsEnabled = hasSystemAudio;
             SystemAudioToggle.IsOn = hasSystemAudio ? SystemAudioToggle.IsOn : false;
-            SystemAudioLabel.Text = hasSystemAudio ? "System Audio" : "System Audio (not recorded)";
+            SystemAudioLabel.Text = hasSystemAudio
+                ? "System Audio"
+                : hasImportedPrimaryAudio
+                    ? "Video Audio"
+                    : "System Audio (not recorded)";
             SystemAudioGainSlider.IsEnabled = hasSystemAudio;
 
             MicrophoneAudioToggle.IsEnabled = hasMicAudio;

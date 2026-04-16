@@ -53,7 +53,7 @@ public sealed class SessionLibraryDiscoveryServiceTests
         SessionLibraryEntry entry = Assert.Single(service.Discover());
         Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
         Assert.False(entry.CanOpen);
-        Assert.Equal("Missing screen.mp4.", entry.StatusDetail);
+        Assert.Equal("Missing primary video.", entry.StatusDetail);
     }
 
     [Fact]

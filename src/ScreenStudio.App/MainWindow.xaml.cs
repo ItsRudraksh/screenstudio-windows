@@ -22,6 +22,7 @@ using Windows.Foundation;
 using Windows.Graphics.Capture;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
+using Windows.Storage.Pickers;
 
 namespace ScreenStudio.App;
 
@@ -99,6 +100,7 @@ public sealed partial class MainWindow : Window
     private readonly SessionLibraryDiscoveryService _sessionLibraryDiscoveryService;
     private readonly SessionLibraryThumbnailProvider _sessionLibraryThumbnailProvider;
     private readonly SessionLibraryUiStateStore _sessionLibraryUiStateStore;
+    private readonly SessionVideoImportService _sessionVideoImportService;
     private GlobalHotkeyService? _globalHotkeyService;
     private SystemTrayController? _systemTrayController;
 
@@ -113,6 +115,7 @@ public sealed partial class MainWindow : Window
         _sessionLibraryDiscoveryService = SessionLibraryDiscoveryService.CreateDefault();
         _sessionLibraryThumbnailProvider = new SessionLibraryThumbnailProvider();
         _sessionLibraryUiStateStore = SessionLibraryUiStateStore.CreateDefault();
+        _sessionVideoImportService = SessionVideoImportService.CreateDefault();
         _windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         InitializeWindowIcon();
 
@@ -1314,7 +1317,7 @@ public sealed partial class MainWindow : Window
     {
         if (entries.Count == 0)
         {
-            SetSessionLibraryState("No recorded sessions found yet. Your next recording will appear here.");
+            SetSessionLibraryState("No sessions found yet. Your next recording or imported video will appear here.");
             return;
         }
 
@@ -1341,6 +1344,48 @@ public sealed partial class MainWindow : Window
 
     private async void OnRefreshSessionLibrary(object sender, RoutedEventArgs e)
         => await RefreshSessionLibraryAsync(_selectedSessionEntry?.SessionDir);
+
+    private async void OnImportVideo(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, _windowHandle);
+            picker.SuggestedStartLocation = PickerLocationId.VideosLibrary;
+            picker.FileTypeFilter.Add(".mp4");
+            picker.FileTypeFilter.Add(".mov");
+            picker.FileTypeFilter.Add(".mkv");
+            picker.FileTypeFilter.Add(".avi");
+            picker.FileTypeFilter.Add(".wmv");
+            picker.FileTypeFilter.Add(".webm");
+            picker.FileTypeFilter.Add(".m4v");
+
+            StorageFile? file = await picker.PickSingleFileAsync();
+            if (file is null)
+                return;
+
+            SetSessionLibraryState("Importing selected video...");
+            RefreshPrimaryActionStates();
+
+            SessionVideoImportResult result = await Task.Run(() => _sessionVideoImportService.ImportVideo(file.Path));
+            await RefreshSessionLibraryAsync(result.SessionDirectory);
+
+            _recordingStatusOverride = $"Imported video as session {Path.GetFileName(result.SessionDirectory)}.";
+            RefreshWindowStatePresentation();
+
+            if (_selectedSessionEntry?.CanOpen == true
+                && string.Equals(_selectedSessionEntry.SessionDir, result.SessionDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                var exportWindow = new ExportWindow(result.SessionDirectory);
+                exportWindow.Activate();
+            }
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("Video import failed", ex.Message);
+            await RefreshSessionLibraryAsync(_selectedSessionEntry?.SessionDir);
+        }
+    }
 
     private async void OnSessionLibrarySelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1482,6 +1527,7 @@ public sealed partial class MainWindow : Window
             && !string.IsNullOrWhiteSpace(preferredRevealDir)
             && Directory.Exists(preferredRevealDir);
         ExportButton.IsEnabled = !isRecordingWorkflowActive && !string.IsNullOrWhiteSpace(preferredOpenDir);
+        ImportVideoButton.IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary;
         RefreshLibraryButton.IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary;
         OpenSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.CanOpen == true;
         RevealSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive

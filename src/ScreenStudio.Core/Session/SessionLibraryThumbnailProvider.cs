@@ -32,9 +32,22 @@ public sealed class SessionLibraryThumbnailProvider
         if (File.Exists(thumbnailPath))
             return thumbnailPath;
 
-        string screenVideoPath = Path.Combine(entry.SessionDir, SessionStoragePaths.ScreenVideoFileName);
-        if (!File.Exists(screenVideoPath))
+        ResolvedSessionMedia media;
+        try
+        {
+            media = SessionMediaSourceResolver.Resolve(entry.SessionDir);
+        }
+        catch
+        {
             return null;
+        }
+
+        if (media.PrimaryScreenSource?.TryGetContinuousPath(out string? screenVideoPath) != true
+            || string.IsNullOrWhiteSpace(screenVideoPath)
+            || !File.Exists(screenVideoPath))
+        {
+            return null;
+        }
 
         try
         {

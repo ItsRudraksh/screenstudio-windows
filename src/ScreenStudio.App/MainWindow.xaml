@@ -241,7 +241,7 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1">
                 <Grid RowDefinitions="Auto,Auto,Auto,Auto,2*,Auto">
-                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                         <StackPanel Grid.Column="0" Spacing="2">
                             <TextBlock Text="Session Library"
                                        FontWeight="SemiBold" />
@@ -253,6 +253,11 @@
                         </StackPanel>
 
                         <Button Grid.Column="1"
+                                x:Name="ImportVideoButton"
+                                Content="Import Video..."
+                                Click="OnImportVideo" />
+
+                        <Button Grid.Column="2"
                                 x:Name="RefreshLibraryButton"
                                 Content="Refresh"
                                 Click="OnRefreshSessionLibrary" />

@@ -179,8 +179,8 @@ public sealed class SessionLibraryDiscoveryService
             SessionLibraryEntryStatus.Corrupt when lifecycleMarkerUnreadable => "recording_lifecycle.json could not be read.",
             SessionLibraryEntryStatus.Corrupt when mediaUnreadable => "Session media manifest could not be read.",
             SessionLibraryEntryStatus.Incomplete when lifecycleMarker is not null => BuildInterruptedStatusDetail(lifecycleMarker.State, hasVideo, hasMetadata),
-            SessionLibraryEntryStatus.Incomplete when !hasVideo && !hasMetadata => "Missing screen.mp4 and session metadata.",
-            SessionLibraryEntryStatus.Incomplete when !hasVideo => "Missing screen.mp4.",
+            SessionLibraryEntryStatus.Incomplete when !hasVideo && !hasMetadata => "Missing primary video and session metadata.",
+            SessionLibraryEntryStatus.Incomplete when !hasVideo => "Missing primary video.",
             SessionLibraryEntryStatus.Incomplete when !hasMetadata => "Missing session_metadata.json.",
             _ => "Session is not openable.",
         };

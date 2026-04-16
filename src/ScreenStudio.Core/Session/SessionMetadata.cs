@@ -23,6 +23,9 @@ public sealed class SessionMetadata
     /// <summary>True if microphone audio was successfully captured.</summary>
     public bool MicAudioCaptured           { get; init; }
 
+    /// <summary>True when the primary imported video contains an embedded audio stream.</summary>
+    public bool ImportedPrimaryAudioAvailable { get; init; }
+
     /// <summary>True if keyboard events were captured during the session.</summary>
     public bool KeyboardEventsCaptured     { get; init; }
 

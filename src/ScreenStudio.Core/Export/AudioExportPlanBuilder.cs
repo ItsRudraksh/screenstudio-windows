@@ -45,6 +45,8 @@ public static class AudioExportPlanBuilder
                 SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
 
+        TryAddImportedPrimaryAudioInput(inputs, session);
+
         TryAddBackgroundMusicInput(inputs, warnings, settings);
         TryAddClickSoundsInput(inputs, warnings, session, timeline, settings, clickSoundAssetPath);
 
@@ -131,6 +133,32 @@ public static class AudioExportPlanBuilder
             "click",
             AudioInputTimingMode.EditedTimelineOneShot,
             TriggerOffsetsMs: triggerOffsets));
+    }
+
+    private static void TryAddImportedPrimaryAudioInput(
+        List<AudioExportInput> inputs,
+        RecordingSessionData session)
+    {
+        if (!session.Capabilities.HasImportedMedia
+            || !session.Metadata.ImportedPrimaryAudioAvailable
+            || string.IsNullOrWhiteSpace(session.ScreenVideoPath))
+        {
+            return;
+        }
+
+        bool alreadyHasPrimarySourceTimelineAudio = inputs.Any(input =>
+            input.TimingMode == AudioInputTimingMode.SourceTimeline
+            && string.Equals(input.Path, session.ScreenVideoPath, StringComparison.OrdinalIgnoreCase));
+        if (alreadyHasPrimarySourceTimelineAudio)
+            return;
+
+        inputs.Add(new AudioExportInput(
+            session.ScreenVideoPath,
+            0,
+            1.0f,
+            "src",
+            AudioInputTimingMode.SourceTimeline,
+            SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
     }
 
     private static IReadOnlyList<SegmentVolumeRange>? GetEnabledSegmentVolumeRanges(RecordingSessionData session)

@@ -132,6 +132,57 @@ public class ExportAudioPlanBuilderTests
     }
 
     [Fact]
+    public void Build_ImportedPrimaryAudioAvailable_AddsPrimaryVideoAsSourceTimelineAudio()
+    {
+        var session = CreateSessionData(systemAudioPath: null, micAudioPath: null);
+        session = new RecordingSessionData
+        {
+            SessionDir = session.SessionDir,
+            ScreenVideoPath = "imported-primary.mp4",
+            SystemAudioPath = session.SystemAudioPath,
+            MicAudioPath = session.MicAudioPath,
+            WebcamVideoPath = session.WebcamVideoPath,
+            Media = session.Media,
+            Capabilities = new ResolvedSessionCapabilities
+            {
+                HasImportedMedia = true,
+                HasMediaSourceManifest = true,
+                SupportsContinuousPrimaryVideo = true,
+            },
+            Metadata = new SessionMetadata
+            {
+                Width = 1920,
+                Height = 1080,
+                TargetFps = 60,
+                TotalFrames = 300,
+                DurationMs = 5_000,
+                ImportedPrimaryAudioAvailable = true,
+            },
+            InitialExportSettings = session.InitialExportSettings,
+            RecordingRegion = session.RecordingRegion,
+            TimelineEdits = session.TimelineEdits,
+            ManualZoom = session.ManualZoom,
+            WebcamLayout = session.WebcamLayout,
+            CursorVisibility = session.CursorVisibility,
+            SegmentVolume = session.SegmentVolume,
+            CursorEvents = session.CursorEvents,
+            ClickEvents = session.ClickEvents,
+            KeyboardEvents = session.KeyboardEvents,
+        };
+
+        var plan = AudioExportPlanBuilder.Build(
+            session,
+            CreateTimeline(),
+            new ExportSettings());
+
+        Assert.True(plan.HasAudio);
+        var input = Assert.Single(plan.Inputs);
+        Assert.Equal("imported-primary.mp4", input.Path);
+        Assert.Equal("src", input.LabelPrefix);
+        Assert.Equal(AudioInputTimingMode.SourceTimeline, input.TimingMode);
+    }
+
+    [Fact]
     public void Build_ClickSoundsEnabled_MapsOnlyDownEventsInRetainedRegions()
     {
         string clickPath = CreateTempAudioFile();
