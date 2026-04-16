@@ -14,6 +14,7 @@ public sealed class ExportPipelineAudioCommandTests
                     0,
                     1.0,
                     "bgm",
+                    AudioExportInputRole.BackgroundMusic,
                     AudioInputTimingMode.EditedTimelineLooping,
                     LoopEnabled: true),
             ],

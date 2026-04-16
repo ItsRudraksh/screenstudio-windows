@@ -41,6 +41,7 @@ public class ExportAudioPlanBuilderTests
         Assert.Equal("system.wav", plan.Inputs[0].Path);
         Assert.Equal("sys_gain", plan.FinalLabel);
         Assert.Contains("volume=1.5", plan.FilterComplex);
+        Assert.Equal(AudioExportInputRole.SystemAudio, plan.Inputs[0].Role);
         Assert.Equal(AudioInputTimingMode.SourceTimeline, plan.Inputs[0].TimingMode);
     }
 
@@ -120,6 +121,7 @@ public class ExportAudioPlanBuilderTests
 
             Assert.True(plan.HasAudio);
             Assert.Single(plan.Inputs);
+            Assert.Equal(AudioExportInputRole.BackgroundMusic, plan.Inputs[0].Role);
             Assert.Equal(AudioInputTimingMode.EditedTimelineLooping, plan.Inputs[0].TimingMode);
             Assert.True(plan.Inputs[0].LoopEnabled);
             Assert.Equal("bgm_gain", plan.FinalLabel);
@@ -179,6 +181,7 @@ public class ExportAudioPlanBuilderTests
         var input = Assert.Single(plan.Inputs);
         Assert.Equal("imported-primary.mp4", input.Path);
         Assert.Equal("src", input.LabelPrefix);
+        Assert.Equal(AudioExportInputRole.ImportedPrimaryAudio, input.Role);
         Assert.Equal(AudioInputTimingMode.SourceTimeline, input.TimingMode);
     }
 
@@ -221,6 +224,7 @@ public class ExportAudioPlanBuilderTests
 
             Assert.True(plan.HasAudio);
             var clickInput = Assert.Single(plan.Inputs);
+            Assert.Equal(AudioExportInputRole.ClickSounds, clickInput.Role);
             Assert.Equal(AudioInputTimingMode.EditedTimelineOneShot, clickInput.TimingMode);
             Assert.Equal(2, clickInput.TriggerOffsetsMs!.Count);
             Assert.Equal(500, clickInput.TriggerOffsetsMs[0], 3);

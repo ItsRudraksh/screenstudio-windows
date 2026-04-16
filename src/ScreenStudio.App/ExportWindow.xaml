@@ -314,9 +314,9 @@
                                            Grid.Column="3"
                                            VerticalAlignment="Center"
                                            HorizontalAlignment="Right"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           FontSize="12"
-                                           Text="No webcam layout events" />
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       FontSize="12"
+                                       Text="No webcam layout events" />
                             </Grid>
 
                             <Border Padding="8"
@@ -340,6 +340,18 @@
                                                TextWrapping="WrapWholeWords" />
                                 </Grid>
                             </Border>
+                        </StackPanel>
+
+                        <StackPanel x:Name="AudioWaveformSection"
+                                    Spacing="8">
+                            <TextBlock Text="Audio Waveforms"
+                                       Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <TextBlock x:Name="AudioWaveformSummaryText"
+                                       Text="Waveform preview unavailable."
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="WrapWholeWords" />
+                            <StackPanel x:Name="AudioWaveformLaneHost"
+                                        Spacing="6" />
                         </StackPanel>
 
                         <StackPanel x:Name="CursorVisibilityTimelineSection"

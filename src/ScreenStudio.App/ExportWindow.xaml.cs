@@ -11,6 +11,7 @@ using ScreenStudio.Core.Models;
 using ScreenStudio.Core.Presets;
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Rectangle = Microsoft.UI.Xaml.Shapes.Rectangle;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
@@ -101,6 +102,7 @@ public sealed partial class ExportWindow : Window
     private RecordingSessionData? _sessionData;
     private CancellationTokenSource? _cts;
     private PreviewPlaybackSession? _previewPlaybackSession;
+    private PreviewAudioSession? _previewAudioSession;
     private ExportSettings? _previewPlaybackSettingsSnapshot;
     private ExportSettings _currentSettings = new();
     private IReadOnlyList<ExportPresetSummary> _presetSummaries = Array.Empty<ExportPresetSummary>();
@@ -120,6 +122,8 @@ public sealed partial class ExportWindow : Window
     private double? _pendingPlaybackEditedMs;
     private double _playbackStartEditedMs;
     private long _previewStateVersion;
+    private long _previewPlaybackRequestVersion;
+    private long _audioWaveformRefreshVersion;
     private string? _selectedManualZoomRegionId;
     private string? _selectedWebcamLayoutEventId;
     private string? _selectedCursorVisibilityRangeId;
@@ -183,6 +187,7 @@ public sealed partial class ExportWindow : Window
     private readonly record struct SegmentVolumeTimelineInteraction(string RangeId, SegmentVolumeTimelineDragMode Mode);
     private readonly record struct ManualZoomPreviewLayout(double OffsetX, double OffsetY, double Width, double Height);
     private readonly record struct OutputDimensions(int Width, int Height);
+    private readonly record struct AudioWaveformLaneModel(string Title, string SourceName, float[] Peaks);
 
     private sealed class TypingBurstSuggestionListItem
     {
@@ -262,6 +267,9 @@ public sealed partial class ExportWindow : Window
         MaybeResetPlatformPreset(sender);
         CaptureSettingsFromControls(trackPresetDirty: true);
         RefreshDisplayState();
+
+        if (ShouldRefreshAudioWaveformsForSettingChange(sender))
+            RefreshAudioWaveformUi();
 
         bool shouldRefreshPreview = ShouldRefreshPreviewForSettingChange(sender);
         if (_isPreviewPlaying || shouldRefreshPreview)
@@ -2345,9 +2353,11 @@ public sealed partial class ExportWindow : Window
             return;
         }
 
-        double requestedEditedMs = ClampEditedMs(
-            _playbackStartEditedMs + _previewPlaybackClock.Elapsed.TotalMilliseconds,
-            durationMs);
+        double requestedEditedMs = _previewAudioSession is not null
+            ? ClampEditedMs(_previewAudioSession.GetEditedPositionMs(), durationMs)
+            : ClampEditedMs(
+                _playbackStartEditedMs + _previewPlaybackClock.Elapsed.TotalMilliseconds,
+                durationMs);
 
         SetPlayheadSeconds(requestedEditedMs / 1000.0);
         RequestPlaybackFrame(requestedEditedMs);
@@ -2379,7 +2389,7 @@ public sealed partial class ExportWindow : Window
         return TimelineValidator.Compile(_sessionData.TimelineEdits).EditedDurationMs;
     }
 
-    private void StartPreviewPlayback()
+    private async void StartPreviewPlayback()
     {
         if (_sessionData is null)
             return;
@@ -2402,7 +2412,44 @@ public sealed partial class ExportWindow : Window
             InvalidatePreviewPlaybackSession();
         }
 
-        _previewPlaybackSettingsSnapshot = BuildPreviewSettings();
+        ExportSettings settingsSnapshot = BuildPreviewSettings();
+        CompiledTimeline timeline = TimelineValidator.Compile(_sessionData.TimelineEdits);
+        long playbackRequestVersion = Interlocked.Increment(ref _previewPlaybackRequestVersion);
+        DisposePreviewAudioSession();
+
+        PreviewAudioMixAsset? previewAudioAsset = null;
+        string? previewAudioWarning = null;
+        try
+        {
+            previewAudioAsset = await PreviewAudioMixCache.GetOrCreateAsync(
+                _sessionData,
+                timeline,
+                settingsSnapshot);
+        }
+        catch (Exception ex)
+        {
+            previewAudioWarning = $"Preview audio unavailable: {ex.Message}";
+            Debug.WriteLine($"[ExportWindow] {previewAudioWarning}");
+        }
+
+        if (playbackRequestVersion != Interlocked.Read(ref _previewPlaybackRequestVersion) || _sessionData is null)
+            return;
+
+        if (previewAudioAsset is not null)
+        {
+            try
+            {
+                _previewAudioSession = new PreviewAudioSession(previewAudioAsset, startEditedMs);
+            }
+            catch (Exception ex)
+            {
+                previewAudioWarning = $"Preview audio unavailable: {ex.Message}";
+                Debug.WriteLine($"[ExportWindow] {previewAudioWarning}");
+                DisposePreviewAudioSession();
+            }
+        }
+
+        _previewPlaybackSettingsSnapshot = settingsSnapshot;
         _playbackStartEditedMs = startEditedMs;
         _pendingPlaybackEditedMs = null;
         _previewPlaybackClock.Restart();
@@ -2410,17 +2457,32 @@ public sealed partial class ExportWindow : Window
         _isPreviewPlaying = true;
         UpdatePlaybackUiState();
         RequestPlaybackFrame(startEditedMs);
+
+        if (!string.IsNullOrWhiteSpace(previewAudioWarning))
+        {
+            ExportStatusText.Text = previewAudioWarning;
+        }
+        else if (previewAudioAsset?.Warnings.Count > 0)
+        {
+            ExportStatusText.Text = string.Join(" ", previewAudioAsset.Warnings);
+        }
     }
 
     private void PausePreviewPlayback()
     {
+        Interlocked.Increment(ref _previewPlaybackRequestVersion);
+
         if (!_isPreviewPlaying && !_previewPlaybackTimer.IsEnabled)
+        {
+            DisposePreviewAudioSession();
             return;
+        }
 
         _previewPlaybackTimer.Stop();
         _previewPlaybackClock.Reset();
         _pendingPlaybackEditedMs = null;
         _isPreviewPlaying = false;
+        DisposePreviewAudioSession();
         UpdatePlaybackUiState();
     }
 
@@ -2531,6 +2593,8 @@ public sealed partial class ExportWindow : Window
             _previewPlaybackSettingsSnapshot = null;
         }
 
+        Interlocked.Increment(ref _previewPlaybackRequestVersion);
+        DisposePreviewAudioSession();
         _pendingPlaybackEditedMs = null;
         Interlocked.Increment(ref _previewStateVersion);
     }
@@ -2599,19 +2663,20 @@ public sealed partial class ExportWindow : Window
         bool hasSystemAudio = _sessionData?.Capabilities.SupportsContinuousSystemAudio == true;
         bool hasMicAudio = _sessionData?.Capabilities.SupportsContinuousMicAudio == true;
         bool hasImportedPrimaryAudio = _sessionData?.Metadata.ImportedPrimaryAudioAvailable == true;
+        bool hasPrimaryAudioControl = hasSystemAudio || hasImportedPrimaryAudio;
 
         bool previousSyncState = _isSyncingSettingsUi;
         _isSyncingSettingsUi = true;
         try
         {
-            SystemAudioToggle.IsEnabled = hasSystemAudio;
-            SystemAudioToggle.IsOn = hasSystemAudio ? SystemAudioToggle.IsOn : false;
+            SystemAudioToggle.IsEnabled = hasPrimaryAudioControl;
+            SystemAudioToggle.IsOn = hasPrimaryAudioControl ? SystemAudioToggle.IsOn : false;
             SystemAudioLabel.Text = hasSystemAudio
                 ? "System Audio"
                 : hasImportedPrimaryAudio
                     ? "Video Audio"
                     : "System Audio (not recorded)";
-            SystemAudioGainSlider.IsEnabled = hasSystemAudio;
+            SystemAudioGainSlider.IsEnabled = hasPrimaryAudioControl;
 
             MicrophoneAudioToggle.IsEnabled = hasMicAudio;
             MicrophoneAudioToggle.IsOn = hasMicAudio ? MicrophoneAudioToggle.IsOn : false;
@@ -2627,7 +2692,175 @@ public sealed partial class ExportWindow : Window
         {
             _isSyncingSettingsUi = previousSyncState;
         }
+
+        RefreshAudioWaveformUi();
     }
+
+    private void RefreshAudioWaveformUi()
+    {
+        if (!_ready)
+            return;
+
+        AudioWaveformLaneHost.Children.Clear();
+
+        if (_sessionData is null)
+        {
+            AudioWaveformSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        AudioWaveformSection.Visibility = Visibility.Visible;
+        AudioWaveformSummaryText.Text = "Loading waveform preview...";
+
+        ExportSettings settings = BuildSettings();
+        CompiledTimeline timeline = TimelineValidator.Compile(_sessionData.TimelineEdits);
+        AudioExportPlan audioPlan = AudioExportPlanBuilder.Build(_sessionData, timeline, settings);
+        AudioExportInput[] waveformInputs = audioPlan.Inputs
+            .Where(ShouldRenderWaveformForInput)
+            .ToArray();
+
+        if (waveformInputs.Length == 0)
+        {
+            AudioWaveformSummaryText.Text = audioPlan.HasAudio
+                ? "Current preview audio has no source-track waveforms to display."
+                : "This session has no audible audio enabled for preview.";
+            return;
+        }
+
+        long refreshVersion = Interlocked.Increment(ref _audioWaveformRefreshVersion);
+        _ = LoadAudioWaveformsAsync(_sessionData, timeline, waveformInputs, refreshVersion);
+    }
+
+    private async Task LoadAudioWaveformsAsync(
+        RecordingSessionData sessionData,
+        CompiledTimeline timeline,
+        IReadOnlyList<AudioExportInput> waveformInputs,
+        long refreshVersion)
+    {
+        var lanes = new List<AudioWaveformLaneModel>();
+        var warnings = new List<string>();
+
+        foreach (AudioExportInput input in waveformInputs)
+        {
+            try
+            {
+                WaveformEnvelope envelope = await WaveformEnvelopeCache.GetOrCreateAsync(sessionData.SessionDir, input.Path);
+                float[] projected = WaveformProjectionBuilder.ProjectSourceTimelineEnvelope(
+                    envelope,
+                    timeline,
+                    input.OffsetMs,
+                    input.SegmentVolumeRanges,
+                    128);
+
+                lanes.Add(new AudioWaveformLaneModel(
+                    GetWaveformLaneTitle(input),
+                    System.IO.Path.GetFileName(input.Path),
+                    projected));
+            }
+            catch (Exception ex)
+            {
+                warnings.Add($"{GetWaveformLaneTitle(input)} waveform unavailable: {ex.Message}");
+                Debug.WriteLine($"[ExportWindow] Failed to build waveform for '{input.Path}': {ex.Message}");
+            }
+        }
+
+        await EnqueueOnUiThreadAsync(() =>
+        {
+            if (refreshVersion != Interlocked.Read(ref _audioWaveformRefreshVersion))
+                return;
+
+            RenderAudioWaveformLanes(lanes, warnings, waveformInputs.Count);
+        });
+    }
+
+    private void RenderAudioWaveformLanes(
+        IReadOnlyList<AudioWaveformLaneModel> lanes,
+        IReadOnlyList<string> warnings,
+        int requestedLaneCount)
+    {
+        AudioWaveformLaneHost.Children.Clear();
+
+        if (lanes.Count == 0)
+        {
+            AudioWaveformSummaryText.Text = warnings.Count > 0
+                ? string.Join(" ", warnings)
+                : "Waveform preview unavailable.";
+            return;
+        }
+
+        AudioWaveformSummaryText.Text = warnings.Count == 0
+            ? $"Showing {lanes.Count} source waveform lane(s) mapped onto the edited timeline."
+            : $"Showing {lanes.Count} of {requestedLaneCount} waveform lane(s). {string.Join(" ", warnings)}";
+
+        foreach (AudioWaveformLaneModel lane in lanes)
+            AudioWaveformLaneHost.Children.Add(CreateWaveformLaneElement(lane));
+    }
+
+    private UIElement CreateWaveformLaneElement(AudioWaveformLaneModel lane)
+    {
+        var stack = new StackPanel
+        {
+            Spacing = 4,
+        };
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = $"{lane.Title} · {lane.SourceName}",
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+        });
+
+        var border = new Border
+        {
+            Padding = new Thickness(8, 6, 8, 6),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Background = (Brush)Application.Current.Resources["LayerOnAcrylicFillColorDefaultBrush"],
+        };
+
+        var grid = new Grid
+        {
+            Height = 40,
+        };
+
+        for (int index = 0; index < lane.Peaks.Length; index++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+
+            var bar = new Rectangle
+            {
+                Width = double.NaN,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                RadiusX = 1,
+                RadiusY = 1,
+                MinHeight = 2,
+                Height = 2 + (Math.Clamp(lane.Peaks[index], 0, 1) * 30),
+                Margin = new Thickness(index == 0 ? 0 : 1, 0, 0, 0),
+                Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x6D, 0xC2, 0xFF)),
+            };
+
+            Grid.SetColumn(bar, index);
+            grid.Children.Add(bar);
+        }
+
+        border.Child = grid;
+        stack.Children.Add(border);
+        return stack;
+    }
+
+    private static bool ShouldRenderWaveformForInput(AudioExportInput input)
+        => input.Role is AudioExportInputRole.SystemAudio
+            or AudioExportInputRole.MicrophoneAudio
+            or AudioExportInputRole.ImportedPrimaryAudio;
+
+    private static string GetWaveformLaneTitle(AudioExportInput input)
+        => input.Role switch
+        {
+            AudioExportInputRole.SystemAudio => "System Audio",
+            AudioExportInputRole.MicrophoneAudio => "Microphone",
+            AudioExportInputRole.ImportedPrimaryAudio => "Video Audio",
+            _ => input.LabelPrefix,
+        };
 
     private async Task AddManualZoomRegionAsync(bool preferSelectionRange)
     {
@@ -3301,6 +3534,7 @@ public sealed partial class ExportWindow : Window
         }
 
         RenderSegmentVolumeTimeline();
+        RefreshAudioWaveformUi();
     }
 
     private void RenderManualZoomTimeline()
@@ -4945,6 +5179,38 @@ public sealed partial class ExportWindow : Window
         || ReferenceEquals(sender, MotionBlurModeCombo)
         || ReferenceEquals(sender, MotionBlurIntensitySlider);
 
+    private bool ShouldRefreshAudioWaveformsForSettingChange(object sender)
+        => ReferenceEquals(sender, SystemAudioToggle)
+        || ReferenceEquals(sender, SystemAudioGainSlider)
+        || ReferenceEquals(sender, MicrophoneAudioToggle)
+        || ReferenceEquals(sender, MicrophoneAudioGainSlider)
+        || ReferenceEquals(sender, BackgroundMusicToggle)
+        || ReferenceEquals(sender, ClickSoundsToggle)
+        || ReferenceEquals(sender, ClickSoundGainSlider)
+        || ReferenceEquals(sender, AudioPolishCombo);
+
+    private Task EnqueueOnUiThreadAsync(Action action)
+    {
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            try
+            {
+                action();
+                tcs.SetResult(null);
+            }
+            catch (Exception ex)
+            {
+                tcs.SetException(ex);
+            }
+        }))
+        {
+            tcs.SetException(new InvalidOperationException("Failed to enqueue UI work."));
+        }
+
+        return tcs.Task;
+    }
+
     private static double ClampEditedMs(double editedMs, double editedDurationMs)
         => Math.Min(Math.Max(0, editedMs), editedDurationMs);
 
@@ -4981,5 +5247,11 @@ public sealed partial class ExportWindow : Window
         _cts?.Cancel();
         _cts?.Dispose();
         _cts = null;
+    }
+
+    private void DisposePreviewAudioSession()
+    {
+        _previewAudioSession?.Dispose();
+        _previewAudioSession = null;
     }
 }

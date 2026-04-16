@@ -9,11 +9,21 @@ public enum AudioInputTimingMode
     EditedTimelineOneShot,
 }
 
+public enum AudioExportInputRole
+{
+    SystemAudio,
+    MicrophoneAudio,
+    ImportedPrimaryAudio,
+    BackgroundMusic,
+    ClickSounds,
+}
+
 public sealed record AudioExportInput(
     string Path,
     double OffsetMs,
     double Gain,
     string LabelPrefix,
+    AudioExportInputRole Role,
     AudioInputTimingMode TimingMode,
     bool LoopEnabled = false,
     IReadOnlyList<double>? TriggerOffsetsMs = null,

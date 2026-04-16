@@ -30,6 +30,7 @@ public static class AudioExportPlanBuilder
                 session.Metadata.SystemAudioStartOffsetTicks / (clockFrequency / 1000.0),
                 Math.Clamp(settings.SystemAudioGain, 0.0f, 2.0f),
                 "sys",
+                AudioExportInputRole.SystemAudio,
                 AudioInputTimingMode.SourceTimeline,
                 SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
@@ -41,6 +42,7 @@ public static class AudioExportPlanBuilder
                 session.Metadata.MicAudioStartOffsetTicks / (clockFrequency / 1000.0),
                 Math.Clamp(settings.MicrophoneAudioGain, 0.0f, 2.0f),
                 "mic",
+                AudioExportInputRole.MicrophoneAudio,
                 AudioInputTimingMode.SourceTimeline,
                 SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
@@ -90,6 +92,7 @@ public static class AudioExportPlanBuilder
             0,
             Math.Clamp(settings.BackgroundMusicGain, 0.0f, 2.0f),
             "bgm",
+            AudioExportInputRole.BackgroundMusic,
             AudioInputTimingMode.EditedTimelineLooping,
             LoopEnabled: true));
     }
@@ -131,6 +134,7 @@ public static class AudioExportPlanBuilder
             0,
             Math.Clamp(settings.ClickSoundGain, 0.0f, 2.0f),
             "click",
+            AudioExportInputRole.ClickSounds,
             AudioInputTimingMode.EditedTimelineOneShot,
             TriggerOffsetsMs: triggerOffsets));
     }
@@ -157,6 +161,7 @@ public static class AudioExportPlanBuilder
             0,
             1.0f,
             "src",
+            AudioExportInputRole.ImportedPrimaryAudio,
             AudioInputTimingMode.SourceTimeline,
             SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
     }
