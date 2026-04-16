@@ -101,6 +101,8 @@ public sealed partial class MainWindow : Window
     private readonly SessionLibraryThumbnailProvider _sessionLibraryThumbnailProvider;
     private readonly SessionLibraryUiStateStore _sessionLibraryUiStateStore;
     private readonly SessionVideoImportService _sessionVideoImportService;
+    private readonly SessionPackageExportService _sessionPackageExportService;
+    private readonly SessionPackageImportService _sessionPackageImportService;
     private GlobalHotkeyService? _globalHotkeyService;
     private SystemTrayController? _systemTrayController;
 
@@ -116,6 +118,8 @@ public sealed partial class MainWindow : Window
         _sessionLibraryThumbnailProvider = new SessionLibraryThumbnailProvider();
         _sessionLibraryUiStateStore = SessionLibraryUiStateStore.CreateDefault();
         _sessionVideoImportService = SessionVideoImportService.CreateDefault();
+        _sessionPackageExportService = new SessionPackageExportService();
+        _sessionPackageImportService = SessionPackageImportService.CreateDefault();
         _windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         InitializeWindowIcon();
 
@@ -1387,6 +1391,50 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async void OnImportPackage(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, _windowHandle);
+            picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+            picker.FileTypeFilter.Add(SessionStoragePaths.SessionPackageFileExtension);
+            picker.FileTypeFilter.Add(".zip");
+
+            StorageFile? file = await picker.PickSingleFileAsync();
+            if (file is null)
+                return;
+
+            SetSessionLibraryState("Importing selected package...");
+            RefreshPrimaryActionStates();
+
+            SessionPackageImportResult result = await Task.Run(() => _sessionPackageImportService.Import(file.Path));
+            await RefreshSessionLibraryAsync(result.SessionDirectory);
+
+            _recordingStatusOverride = $"Imported package as session {Path.GetFileName(result.SessionDirectory)}.";
+            RefreshWindowStatePresentation();
+
+            if (result.OmittedExternalAssets.Count > 0)
+            {
+                await ShowMessageAsync(
+                    "Package imported with warnings",
+                    $"The session imported successfully, but these machine-local export assets were not included in the package:\n\n{FormatOmittedExternalAssets(result.OmittedExternalAssets)}");
+            }
+
+            if (_selectedSessionEntry?.CanOpen == true
+                && string.Equals(_selectedSessionEntry.SessionDir, result.SessionDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                var exportWindow = new ExportWindow(result.SessionDirectory);
+                exportWindow.Activate();
+            }
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("Package import failed", ex.Message);
+            await RefreshSessionLibraryAsync(_selectedSessionEntry?.SessionDir);
+        }
+    }
+
     private async void OnSessionLibrarySelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isSyncingSessionLibrarySelection)
@@ -1528,12 +1576,14 @@ public sealed partial class MainWindow : Window
             && Directory.Exists(preferredRevealDir);
         ExportButton.IsEnabled = !isRecordingWorkflowActive && !string.IsNullOrWhiteSpace(preferredOpenDir);
         ImportVideoButton.IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary;
+        ImportPackageButton.IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary;
         RefreshLibraryButton.IsEnabled = !isRecordingWorkflowActive && !_isRefreshingSessionLibrary;
         OpenSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.CanOpen == true;
         RevealSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive
             && _selectedSessionEntry is not null
             && Directory.Exists(_selectedSessionEntry.SessionDir);
         ReuseSelectedSessionSettingsButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.HasReusableSettings == true;
+        ExportSelectedSessionPackageButton.IsEnabled = !isRecordingWorkflowActive && _selectedSessionEntry?.CanOpen == true;
         DiscardSelectedSessionButton.IsEnabled = !isRecordingWorkflowActive && CanDiscardSelectedSession(_selectedSessionEntry);
     }
 
@@ -1581,6 +1631,52 @@ public sealed partial class MainWindow : Window
             return;
 
         RevealDirectory(_selectedSessionEntry.SessionDir);
+    }
+
+    private async void OnExportSelectedSessionPackage(object sender, RoutedEventArgs e)
+    {
+        if (_selectedSessionEntry?.CanOpen != true)
+            return;
+
+        try
+        {
+            var picker = new FileSavePicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, _windowHandle);
+            picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+            picker.SuggestedFileName = $"{_selectedSessionEntry.SessionId}{SessionStoragePaths.SessionPackageFileExtension}";
+            picker.FileTypeChoices.Add("ScreenStudio Package", [SessionStoragePaths.SessionPackageFileExtension]);
+
+            StorageFile? file = await picker.PickSaveFileAsync();
+            if (file is null)
+                return;
+
+            SetSessionLibraryState("Exporting selected session package...");
+            RefreshPrimaryActionStates();
+
+            SessionPackageExportResult result = await Task.Run(() =>
+                _sessionPackageExportService.Export(_selectedSessionEntry.SessionDir, file.Path));
+
+            if (result.Manifest.OmittedExternalAssets.Count > 0)
+            {
+                await ShowMessageAsync(
+                    "Package exported with warnings",
+                    $"Created '{Path.GetFileName(result.PackagePath)}'.\n\nThese machine-local export assets were not included in the package:\n\n{FormatOmittedExternalAssets(result.Manifest.OmittedExternalAssets)}");
+            }
+            else
+            {
+                await ShowMessageAsync(
+                    "Package exported",
+                    $"Created '{Path.GetFileName(result.PackagePath)}'.");
+            }
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("Package export failed", ex.Message);
+        }
+        finally
+        {
+            await RefreshSessionLibraryAsync(_selectedSessionEntry?.SessionDir);
+        }
     }
 
     private void OnReuseSelectedSessionSettings(object sender, RoutedEventArgs e)
@@ -2139,6 +2235,23 @@ public sealed partial class MainWindow : Window
         };
         await dialog.ShowAsync();
     }
+
+    private async Task ShowMessageAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK",
+            XamlRoot = Content.XamlRoot,
+        };
+        await dialog.ShowAsync();
+    }
+
+    private static string FormatOmittedExternalAssets(IReadOnlyList<SessionPackageOmittedAsset> assets)
+        => string.Join(
+            Environment.NewLine,
+            assets.Select(asset => $"- {asset.SettingName}: {asset.OriginalPath}"));
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {

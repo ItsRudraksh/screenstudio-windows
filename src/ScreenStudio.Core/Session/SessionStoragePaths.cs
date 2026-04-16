@@ -3,6 +3,10 @@ namespace ScreenStudio.Core.Session;
 public static class SessionStoragePaths
 {
     public const string DefaultRootFolderName = "ScreenStudio";
+    public const string SessionPackageFileExtension = ".sspkg";
+    public const string SessionPackageManifestFileName = "session_package_manifest.json";
+    public const string SessionPackageSessionRootFolderName = "session";
+    public const string SessionPackageImportStagingFolderName = "PackageImports";
     public const string ImportedMediaFolderName = "media";
     public const string ScreenVideoFileName = "screen.mp4";
     public const string ImportedPrimaryVideoBaseFileName = "primary";
@@ -26,6 +30,12 @@ public static class SessionStoragePaths
         => string.IsNullOrWhiteSpace(outputBaseDir)
             ? GetDefaultSessionRoot()
             : outputBaseDir;
+
+    public static string GetPackageImportStagingRoot()
+        => Path.Combine(
+            Path.GetTempPath(),
+            DefaultRootFolderName,
+            SessionPackageImportStagingFolderName);
 
     public static string CreateTimestampedSessionDirectoryPath(string? outputBaseDir, DateTime localNow)
         => Path.Combine(

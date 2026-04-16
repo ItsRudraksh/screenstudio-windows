@@ -241,7 +241,7 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1">
                 <Grid RowDefinitions="Auto,Auto,Auto,Auto,2*,Auto">
-                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                         <StackPanel Grid.Column="0" Spacing="2">
                             <TextBlock Text="Session Library"
                                        FontWeight="SemiBold" />
@@ -258,6 +258,11 @@
                                 Click="OnImportVideo" />
 
                         <Button Grid.Column="2"
+                                x:Name="ImportPackageButton"
+                                Content="Import Package..."
+                                Click="OnImportPackage" />
+
+                        <Button Grid.Column="3"
                                 x:Name="RefreshLibraryButton"
                                 Content="Refresh"
                                 Click="OnRefreshSessionLibrary" />
@@ -349,7 +354,7 @@
                                    FontSize="12"
                                    TextWrapping="WrapWholeWords" />
 
-                        <Grid ColumnDefinitions="*,*,*,*"
+                        <Grid ColumnDefinitions="*,*,*,*,*"
                               ColumnSpacing="8">
                             <Button Grid.Column="0"
                                     x:Name="OpenSelectedSessionButton"
@@ -367,6 +372,11 @@
                                     IsEnabled="False"
                                     Click="OnReuseSelectedSessionSettings" />
                             <Button Grid.Column="3"
+                                    x:Name="ExportSelectedSessionPackageButton"
+                                    Content="Export Package"
+                                    IsEnabled="False"
+                                    Click="OnExportSelectedSessionPackage" />
+                            <Button Grid.Column="4"
                                     x:Name="DiscardSelectedSessionButton"
                                     Content="Discard"
                                     IsEnabled="False"

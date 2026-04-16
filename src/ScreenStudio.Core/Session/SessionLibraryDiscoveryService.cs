@@ -34,6 +34,14 @@ public sealed class SessionLibraryDiscoveryService
         return TryBuildEntry(sessionDir)?.CanOpen == true;
     }
 
+    public static SessionLibraryEntry? InspectSessionDirectory(string? sessionDir)
+    {
+        if (string.IsNullOrWhiteSpace(sessionDir) || !Directory.Exists(sessionDir))
+            return null;
+
+        return TryBuildEntry(sessionDir);
+    }
+
     public IReadOnlyList<SessionLibraryEntry> Discover()
     {
         if (!Directory.Exists(_sessionRoot))
