@@ -139,6 +139,8 @@ public sealed class SessionLibraryDiscoveryService
             lifecycleMarkerUnreadable,
             mediaUnreadable,
             runtimeUnreadable,
+            lifecycleMarker,
+            runtime,
             segmentedInspection);
         return new SessionLibraryEntry
         {
@@ -154,6 +156,7 @@ public sealed class SessionLibraryDiscoveryService
                 lifecycleMarkerUnreadable,
                 mediaUnreadable,
                 runtimeUnreadable,
+                runtime,
                 segmentedInspection),
             SortTimestampUtc = metadata?.StartTimeUtc.ToUniversalTime()
                 ?? lifecycleMarker?.RecordingStartTimeUtc?.ToUniversalTime()
@@ -182,12 +185,20 @@ public sealed class SessionLibraryDiscoveryService
         bool lifecycleMarkerUnreadable,
         bool mediaUnreadable,
         bool runtimeUnreadable,
+        RecordingLifecycleMarker? lifecycleMarker,
+        RecordingRuntimeDocument? runtime,
         SegmentedPrimaryInspection segmentedInspection)
     {
         if (metadataUnreadable || lifecycleMarkerUnreadable || mediaUnreadable || runtimeUnreadable)
             return SessionLibraryEntryStatus.Corrupt;
 
+        if (lifecycleMarker is not null)
+            return SessionLibraryEntryStatus.Incomplete;
+
         if (segmentedInspection.IsIncomplete)
+            return SessionLibraryEntryStatus.Incomplete;
+
+        if (string.Equals(runtime?.FinalizeState, RecordingRuntimeDocument.PendingFinalizeState, StringComparison.OrdinalIgnoreCase))
             return SessionLibraryEntryStatus.Incomplete;
 
         if (hasPrimary && metadata is not null)
@@ -205,6 +216,7 @@ public sealed class SessionLibraryDiscoveryService
         bool lifecycleMarkerUnreadable,
         bool mediaUnreadable,
         bool runtimeUnreadable,
+        RecordingRuntimeDocument? runtime,
         SegmentedPrimaryInspection segmentedInspection)
     {
         return status switch
@@ -214,8 +226,10 @@ public sealed class SessionLibraryDiscoveryService
             SessionLibraryEntryStatus.Corrupt when lifecycleMarkerUnreadable => "recording_lifecycle.json could not be read.",
             SessionLibraryEntryStatus.Corrupt when mediaUnreadable => "Session media manifest could not be read.",
             SessionLibraryEntryStatus.Corrupt when runtimeUnreadable => "recording_runtime.json could not be read for this session.",
-            SessionLibraryEntryStatus.Incomplete when !string.IsNullOrWhiteSpace(segmentedInspection.StatusDetail) => segmentedInspection.StatusDetail,
             SessionLibraryEntryStatus.Incomplete when lifecycleMarker is not null => BuildInterruptedStatusDetail(lifecycleMarker.State, hasPrimary, hasMetadata),
+            SessionLibraryEntryStatus.Incomplete when !string.IsNullOrWhiteSpace(segmentedInspection.StatusDetail) => segmentedInspection.StatusDetail,
+            SessionLibraryEntryStatus.Incomplete when string.Equals(runtime?.FinalizeState, RecordingRuntimeDocument.PendingFinalizeState, StringComparison.OrdinalIgnoreCase)
+                => "Recording runtime is still pending finalization.",
             SessionLibraryEntryStatus.Incomplete when !hasPrimary && !hasMetadata => "Missing primary video and session metadata.",
             SessionLibraryEntryStatus.Incomplete when !hasPrimary => "Missing primary video.",
             SessionLibraryEntryStatus.Incomplete when !hasMetadata => "Missing session_metadata.json.",

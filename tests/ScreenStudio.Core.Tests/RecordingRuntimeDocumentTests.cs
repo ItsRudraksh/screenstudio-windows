@@ -171,6 +171,101 @@ public sealed class RecordingRuntimeDocumentTests
         Assert.Contains("durationMs", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void Save_ThrowsWhenSingleSpanTimelineContainsMultipleSpans()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var document = new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SingleSpanTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-002",
+                    StartOffsetMs = 1_000,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        };
+
+        var ex = Assert.Throws<InvalidDataException>(() => document.Save(temp.Path));
+
+        Assert.Contains("exactly one span", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Save_ThrowsWhenPendingRuntimeHasOpenNonTerminalSpan()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var document = new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.PendingFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = null,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-001",
+                },
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-002",
+                    StartOffsetMs = 1_000,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-002",
+                },
+            ],
+        };
+
+        var ex = Assert.Throws<InvalidDataException>(() => document.Save(temp.Path));
+
+        Assert.Contains("open before the final span", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Save_ThrowsWhenSelectedRegionAppliedWithoutRequestedRegionMode()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var document = new RecordingRuntimeDocument
+        {
+            CaptureMode = RecordingRuntimeDocument.RegionCaptureMode,
+            SelectedRegionAppliedToPrimaryMedia = true,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        };
+
+        var ex = Assert.Throws<InvalidDataException>(() => document.Save(temp.Path));
+
+        Assert.Contains("requestedCaptureMode", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     private sealed class TemporaryDirectory : IDisposable
     {
         public TemporaryDirectory()

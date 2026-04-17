@@ -169,6 +169,114 @@ public sealed class SessionLibraryDiscoveryServiceTests
     }
 
     [Fact]
+    public void Discover_ReturnsInterruptedPausedStatus_ForSegmentedPendingRuntimeWithLifecycleMarker()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        File.WriteAllBytes(Path.Combine(sessionDir, "screen-part-1.mp4"), Array.Empty<byte>());
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 2_000, width: 1280, height: 720);
+
+        new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                new SessionMediaSource
+                {
+                    Id = "screen-recording",
+                    Role = SessionMediaSourceResolver.ScreenRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-001",
+                            RelativePath = "screen-part-1.mp4",
+                            StartMs = 0,
+                        },
+                    ],
+                },
+            ],
+        }.Save(sessionDir);
+        new RecordingRuntimeDocument
+        {
+            FinalizeState = RecordingRuntimeDocument.PendingFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = null,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        }.Save(sessionDir);
+        WriteLifecycleMarker(
+            sessionDir,
+            RecordingLifecycleState.Paused,
+            updatedUtc: DateTime.UtcNow,
+            recordingStartTimeUtc: DateTime.UtcNow.AddSeconds(-2));
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.True(entry.IsInterrupted);
+        Assert.Equal("Recording was interrupted while paused.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_ReturnsIncomplete_WhenRuntimeIsPendingWithoutLifecycleMarker()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 2_000, width: 1280, height: 720);
+        new RecordingRuntimeDocument
+        {
+            FinalizeState = RecordingRuntimeDocument.PendingFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = null,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        }.Save(sessionDir);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.False(entry.CanOpen);
+        Assert.Equal("Recording runtime is still pending finalization.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_ReturnsInterruptedFinalizingStatus_WhenLifecycleMarkerRemainsAfterArtifactsExist()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 2_000, width: 1280, height: 720);
+        WriteLifecycleMarker(
+            sessionDir,
+            RecordingLifecycleState.Finalizing,
+            updatedUtc: DateTime.UtcNow,
+            recordingStartTimeUtc: DateTime.UtcNow.AddSeconds(-2));
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.True(entry.IsInterrupted);
+        Assert.Equal("Interrupted while finalizing recording.", entry.StatusDetail);
+    }
+
+    [Fact]
     public void Discover_ReturnsCorrupt_WhenLifecycleMarkerCannotBeRead()
     {
         using var temp = new TemporaryDirectory();

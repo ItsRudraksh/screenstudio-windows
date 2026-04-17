@@ -39,6 +39,7 @@ public static class AudioExportPlanBuilder
         {
             TryAddSegmentedAudioInputs(
                 inputs,
+                timeline,
                 session.Spans,
                 session.Media.SystemAudioSource?.Segments,
                 span => span.SystemAudioPath,
@@ -63,6 +64,7 @@ public static class AudioExportPlanBuilder
         {
             TryAddSegmentedAudioInputs(
                 inputs,
+                timeline,
                 session.Spans,
                 session.Media.MicrophoneAudioSource?.Segments,
                 span => span.MicrophoneAudioPath,
@@ -72,7 +74,7 @@ public static class AudioExportPlanBuilder
                 GetEnabledSegmentVolumeRanges(session));
         }
 
-        TryAddImportedPrimaryAudioInput(inputs, session);
+        TryAddImportedPrimaryAudioInput(inputs, session, timeline);
 
         TryAddBackgroundMusicInput(inputs, warnings, settings);
         TryAddClickSoundsInput(inputs, warnings, session, timeline, settings, clickSoundAssetPath);
@@ -169,7 +171,8 @@ public static class AudioExportPlanBuilder
 
     private static void TryAddImportedPrimaryAudioInput(
         List<AudioExportInput> inputs,
-        RecordingSessionData session)
+        RecordingSessionData session,
+        CompiledTimeline timeline)
     {
         if (session.UsesSegmentedPrimaryVideo)
         {
@@ -177,6 +180,7 @@ public static class AudioExportPlanBuilder
             {
                 TryAddSegmentedSpanAudioInputs(
                     inputs,
+                    timeline,
                     session.Spans,
                     span => span.PrimaryVideoPath,
                     _ => 0,
@@ -212,6 +216,7 @@ public static class AudioExportPlanBuilder
 
     private static void TryAddSegmentedSpanAudioInputs(
         List<AudioExportInput> inputs,
+        CompiledTimeline timeline,
         IReadOnlyList<RecordingSessionSpanData> spans,
         Func<RecordingSessionSpanData, string?> pathSelector,
         Func<RecordingSessionSpanData, double?> offsetSelector,
@@ -231,7 +236,7 @@ public static class AudioExportPlanBuilder
             double? validSourceEndMs = span.DurationMs is > 0
                 ? span.StartOffsetMs + span.DurationMs.Value
                 : null;
-            double? placementEditedStartMs = TryMapSourceToEditedStart(span.StartOffsetMs, span.DurationMs, spans, i);
+            double? placementEditedStartMs = TryMapSourceToEditedStart(timeline, span.StartOffsetMs, span.DurationMs);
             inputs.Add(new AudioExportInput(
                 path,
                 offsetMs,
@@ -248,6 +253,7 @@ public static class AudioExportPlanBuilder
 
     private static void TryAddSegmentedAudioInputs(
         List<AudioExportInput> inputs,
+        CompiledTimeline timeline,
         IReadOnlyList<RecordingSessionSpanData> spans,
         IReadOnlyList<ResolvedSessionMediaSegment>? segments,
         Func<RecordingSessionSpanData, string?> pathSelector,
@@ -260,6 +266,7 @@ public static class AudioExportPlanBuilder
         {
             TryAddSegmentedSpanAudioInputs(
                 inputs,
+                timeline,
                 spans,
                 pathSelector,
                 offsetSelector,
@@ -290,23 +297,37 @@ public static class AudioExportPlanBuilder
                 ValidSourceEndMs: segment.DurationMs is > 0
                     ? Math.Max(0, segment.StartMs + segment.DurationMs.Value)
                     : null,
-                PlacementEditedStartMs: Math.Max(0, segment.StartMs)));
+                PlacementEditedStartMs: TryMapSourceToEditedStart(
+                    timeline,
+                    Math.Max(0, segment.StartMs),
+                    segment.DurationMs)));
         }
     }
 
     private static double? TryMapSourceToEditedStart(
+        CompiledTimeline timeline,
         double sourceStartMs,
-        double? sourceDurationMs,
-        IReadOnlyList<RecordingSessionSpanData> spans,
-        int spanIndex)
+        double? sourceDurationMs)
     {
-        if (spanIndex < 0 || spanIndex >= spans.Count)
-            return null;
+        ArgumentNullException.ThrowIfNull(timeline);
 
-        // In additive pause/resume sessions, spans are authored in session order.
-        // Until a richer edited-time mapping is persisted for span-local audio, this
-        // keeps placement aligned to the composed session timeline.
-        return Math.Max(0, sourceStartMs);
+        double sourceEndMs = sourceDurationMs is > 0
+            ? sourceStartMs + sourceDurationMs.Value
+            : double.PositiveInfinity;
+
+        foreach (CompiledTimelineSegment segment in timeline.Segments)
+        {
+            double overlapStartMs = Math.Max(sourceStartMs, segment.SourceStartMs);
+            double overlapEndMs = Math.Min(sourceEndMs, segment.SourceEndMs);
+            if (overlapEndMs - overlapStartMs <= 0.0001)
+                continue;
+
+            double editedStartMs = segment.EditedStartMs
+                + ((overlapStartMs - segment.SourceStartMs) / segment.SpeedFactor);
+            return Math.Max(0, editedStartMs);
+        }
+
+        return null;
     }
 
     private static IReadOnlyList<SegmentVolumeRange>? GetEnabledSegmentVolumeRanges(RecordingSessionData session)

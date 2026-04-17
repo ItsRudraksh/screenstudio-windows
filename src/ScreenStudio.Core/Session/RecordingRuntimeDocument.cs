@@ -87,6 +87,19 @@ public sealed class RecordingRuntimeDocument
             throw new InvalidDataException($"Unsupported recording requested capture mode '{document.RequestedCaptureMode}'.");
         }
 
+        if (document.SelectedRegionAppliedToPrimaryMedia.HasValue
+            && !string.Equals(document.RequestedCaptureMode, RegionCaptureMode, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                "selectedRegionAppliedToPrimaryMedia requires requestedCaptureMode to be 'region'.");
+        }
+
+        if (document.SelectedRegionAppliedToPrimaryMedia == true && !isRegionCapture)
+        {
+            throw new InvalidDataException(
+                "selectedRegionAppliedToPrimaryMedia cannot be true when captureMode is not 'region'.");
+        }
+
         bool isPending = string.Equals(document.FinalizeState, PendingFinalizeState, StringComparison.OrdinalIgnoreCase);
         bool isFinalized = string.Equals(document.FinalizeState, FinalizedFinalizeState, StringComparison.OrdinalIgnoreCase);
         if (!isPending && !isFinalized)
@@ -98,6 +111,16 @@ public sealed class RecordingRuntimeDocument
 
         if (spans.Length == 0)
             throw new InvalidDataException("Recording runtime must contain at least one span.");
+
+        if (isSingleSpanTimeline && spans.Length != 1)
+            throw new InvalidDataException("Single-span recording runtime must contain exactly one span.");
+
+        var spanIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (RecordingRuntimeSpanDocument span in spans)
+        {
+            if (!spanIds.Add(span.Id))
+                throw new InvalidDataException($"Recording runtime span id '{span.Id}' is duplicated.");
+        }
 
         for (int i = 1; i < spans.Length; i++)
         {
@@ -116,6 +139,26 @@ public sealed class RecordingRuntimeDocument
 
         if (isFinalized && spans.Any(span => span.DurationMs is null))
             throw new InvalidDataException("Finalized recording runtime spans must have durationMs.");
+
+        if (isPending)
+        {
+            int openSpanCount = 0;
+            for (int i = 0; i < spans.Length; i++)
+            {
+                if (spans[i].DurationMs is not null)
+                    continue;
+
+                openSpanCount++;
+                if (i != spans.Length - 1)
+                {
+                    throw new InvalidDataException(
+                        $"Pending recording runtime span '{spans[i].Id}' is open before the final span.");
+                }
+            }
+
+            if (openSpanCount > 1)
+                throw new InvalidDataException("Pending recording runtime can contain at most one open span.");
+        }
 
         return new RecordingRuntimeDocument
         {

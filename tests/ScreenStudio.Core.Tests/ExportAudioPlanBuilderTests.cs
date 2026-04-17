@@ -288,6 +288,38 @@ public class ExportAudioPlanBuilderTests
     }
 
     [Fact]
+    public void Build_SegmentedSpanAudio_MapsPlacementToEditedTimelineAfterEarlierCuts()
+    {
+        var session = CreateSessionData(
+            systemAudioPath: null,
+            micAudioPath: null,
+            segmentedSystemAudio: true,
+            segmentedPrimaryVideo: true);
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 5_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 1_000, SourceEndMs = 5_000, SpeedFactor = 1.0 },
+            ],
+        });
+
+        var plan = AudioExportPlanBuilder.Build(
+            session,
+            timeline,
+            new ExportSettings
+            {
+                SystemAudioEnabled = true,
+                MicrophoneAudioEnabled = false,
+            });
+
+        Assert.True(plan.HasAudio);
+        Assert.Equal(2, plan.Inputs.Count);
+        Assert.Equal(0, plan.Inputs[0].PlacementEditedStartMs!.Value, 3);
+        Assert.Equal(1_500, plan.Inputs[1].PlacementEditedStartMs!.Value, 3);
+    }
+
+    [Fact]
     public void Build_ClickSoundsEnabled_MapsOnlyDownEventsInRetainedRegions()
     {
         string clickPath = CreateTempAudioFile();

@@ -357,6 +357,224 @@ public sealed class SessionLoaderTests
         Assert.Equal("screen-recording-segment-002", loaded.Spans[1].PrimaryVideoSegmentId);
     }
 
+    [Fact]
+    public void Load_InfersOpenSegmentedSpanDurationFromSessionMetadata_WhenRuntimeIsPending()
+    {
+        using var temp = new TemporarySessionDirectory();
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-1.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-2.mp4"), Array.Empty<byte>());
+        File.WriteAllText(
+            Path.Combine(temp.Path, "session_metadata.json"),
+            JsonSerializer.Serialize(new SessionMetadata
+            {
+                Width = 1920,
+                Height = 1080,
+                TargetFps = 60,
+                DurationMs = 5_000,
+                TotalFrames = 300,
+            }, JsonOptions));
+
+        new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                new SessionMediaSource
+                {
+                    Id = "screen-recording",
+                    Role = SessionMediaSourceResolver.ScreenRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-001",
+                            RelativePath = "screen-part-1.mp4",
+                            StartMs = 0,
+                            DurationMs = 2_500,
+                        },
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-002",
+                            RelativePath = "screen-part-2.mp4",
+                            StartMs = 2_500,
+                        },
+                    ],
+                },
+            ],
+        }.Save(temp.Path);
+        new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.PendingFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 2_500,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-001",
+                },
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-002",
+                    StartOffsetMs = 2_500,
+                    DurationMs = null,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-002",
+                },
+            ],
+        }.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.Equal(2, loaded.Spans.Count);
+        Assert.NotNull(loaded.Spans[1].DurationMs);
+        Assert.Equal(2_500, loaded.Spans[1].DurationMs!.Value, 3);
+    }
+
+    [Fact]
+    public void Load_LeavesMissingOptionalSegmentedAudioFilesDisabledInsteadOfFailingOpen()
+    {
+        using var temp = new TemporarySessionDirectory();
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-1.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-2.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(temp.Path, "system-1.wav"), Array.Empty<byte>());
+        File.WriteAllText(
+            Path.Combine(temp.Path, "session_metadata.json"),
+            JsonSerializer.Serialize(new SessionMetadata
+            {
+                Width = 1920,
+                Height = 1080,
+                TargetFps = 60,
+                DurationMs = 5_000,
+                TotalFrames = 300,
+            }, JsonOptions));
+
+        new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                new SessionMediaSource
+                {
+                    Id = "screen-recording",
+                    Role = SessionMediaSourceResolver.ScreenRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-001",
+                            RelativePath = "screen-part-1.mp4",
+                            StartMs = 0,
+                            DurationMs = 2_500,
+                        },
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-002",
+                            RelativePath = "screen-part-2.mp4",
+                            StartMs = 2_500,
+                            DurationMs = 2_500,
+                        },
+                    ],
+                },
+                new SessionMediaSource
+                {
+                    Id = "system-audio-recording",
+                    Role = SessionMediaSourceResolver.SystemAudioRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            Id = "system-audio-recording-segment-001",
+                            RelativePath = "system-1.wav",
+                            StartMs = 0,
+                            DurationMs = 2_500,
+                        },
+                        new SessionMediaSegment
+                        {
+                            Id = "system-audio-recording-segment-002",
+                            RelativePath = "system-2-missing.wav",
+                            StartMs = 2_500,
+                            DurationMs = 2_500,
+                        },
+                    ],
+                },
+            ],
+        }.Save(temp.Path);
+        new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 2_500,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-001",
+                    SystemAudioSourceId = "system-audio-recording",
+                    SystemAudioSegmentId = "system-audio-recording-segment-001",
+                },
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-002",
+                    StartOffsetMs = 2_500,
+                    DurationMs = 2_500,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-002",
+                    SystemAudioSourceId = "system-audio-recording",
+                    SystemAudioSegmentId = "system-audio-recording-segment-002",
+                },
+            ],
+        }.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.NotNull(loaded.Spans[0].SystemAudioPath);
+        Assert.Equal("system-1.wav", Path.GetFileName(loaded.Spans[0].SystemAudioPath));
+        Assert.Null(loaded.Spans[1].SystemAudioPath);
+    }
+
+    [Fact]
+    public void Load_PreservesIntentOnlyRegionSessionsWithoutRuntimeRegionCapture()
+    {
+        using var temp = new TemporarySessionDirectory();
+        WriteSessionSkeleton(temp.Path);
+        new SessionProjectSettingsDocument
+        {
+            InitialExportSettings = new ExportSettings(),
+            RecordingCaptureIntent = new RecordingCaptureIntentContract
+            {
+                Mode = RecordingCaptureIntentContract.RegionMode,
+                TargetDisplayName = "Display 1",
+                TargetDisplayPixelWidth = 1920,
+                TargetDisplayPixelHeight = 1080,
+                TargetDisplayScalePercent = 100,
+                TargetDisplayVirtualLeft = 0,
+                TargetDisplayVirtualTop = 0,
+                PixelLeft = 100,
+                PixelTop = 120,
+                PixelWidth = 800,
+                PixelHeight = 600,
+                NormalizedLeft = 100d / 1920d,
+                NormalizedTop = 120d / 1080d,
+                NormalizedWidth = 800d / 1920d,
+                NormalizedHeight = 600d / 1080d,
+            },
+        }.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.NotNull(loaded.RecordingCaptureIntent);
+        Assert.Equal(RecordingCaptureIntentContract.RegionMode, loaded.RecordingCaptureIntent!.Mode);
+        Assert.Null(loaded.RecordingRuntime);
+    }
+
     private static void WriteSessionSkeleton(string sessionDir, int width = 1920, int height = 1080)
     {
         File.WriteAllBytes(Path.Combine(sessionDir, "screen.mp4"), Array.Empty<byte>());
