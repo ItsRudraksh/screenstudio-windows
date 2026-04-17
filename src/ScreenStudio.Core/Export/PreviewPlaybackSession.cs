@@ -14,6 +14,17 @@ public sealed class PreviewPlaybackSession : IDisposable
 {
     private const double ResetToleranceMs = 0.01;
 
+    internal static void EnsurePlaybackSupported(RecordingSessionData session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        if (session.UsesSegmentedPrimaryVideo)
+        {
+            throw new InvalidOperationException(
+                "Segmented primary video playback preview is not supported by this build yet.");
+        }
+    }
+
     private readonly RecordingSessionData _session;
     private readonly ExportSettings _settings;
     private readonly SessionMetadata _metadata;
@@ -36,6 +47,7 @@ public sealed class PreviewPlaybackSession : IDisposable
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(settings);
+        EnsurePlaybackSupported(session);
 
         _session = session;
         _settings = settings.Clone();

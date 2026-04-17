@@ -9,10 +9,22 @@ public sealed record PreviewFrameResult(byte[] Pixels, int Width, int Height);
 
 public static class PreviewFrameRenderer
 {
+    internal static void EnsurePreviewSupported(RecordingSessionData session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        if (session.UsesSegmentedPrimaryVideo)
+        {
+            throw new InvalidOperationException(
+                "Segmented primary video preview is not supported by this build yet.");
+        }
+    }
+
     public static PreviewFrameResult Render(RecordingSessionData session, ExportSettings settings, double editedMs)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(settings);
+        EnsurePreviewSupported(session);
 
         var meta = session.Metadata;
         var compiledTimeline = TimelineValidator.Compile(session.TimelineEdits);

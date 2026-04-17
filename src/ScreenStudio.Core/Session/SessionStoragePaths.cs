@@ -8,6 +8,11 @@ public static class SessionStoragePaths
     public const string SessionPackageSessionRootFolderName = "session";
     public const string SessionPackageImportStagingFolderName = "PackageImports";
     public const string ImportedMediaFolderName = "media";
+    public const string RecordedSegmentMediaFolderName = "media";
+    public const string RecordedSegmentScreenFolderName = "media\\screen";
+    public const string RecordedSegmentWebcamFolderName = "media\\webcam";
+    public const string RecordedSegmentSystemAudioFolderName = "media\\system-audio";
+    public const string RecordedSegmentMicAudioFolderName = "media\\microphone-audio";
     public const string ScreenVideoFileName = "screen.mp4";
     public const string ImportedPrimaryVideoBaseFileName = "primary";
     public const string SessionMetadataFileName = "session_metadata.json";
@@ -54,6 +59,31 @@ public static class SessionStoragePaths
 
     public static string GetImportedMediaDirectory(string sessionDir)
         => Path.Combine(sessionDir, ImportedMediaFolderName);
+
+    public static string GetRecordedSegmentRoleDirectory(string sessionDir, string role)
+        => Path.Combine(sessionDir, GetRecordedSegmentRoleRelativeDirectory(role));
+
+    public static string GetRecordedSegmentRoleRelativeDirectory(string role)
+        => role switch
+        {
+            SessionMediaSourceResolver.ScreenRole => RecordedSegmentScreenFolderName,
+            SessionMediaSourceResolver.WebcamRole => RecordedSegmentWebcamFolderName,
+            SessionMediaSourceResolver.SystemAudioRole => RecordedSegmentSystemAudioFolderName,
+            SessionMediaSourceResolver.MicrophoneAudioRole => RecordedSegmentMicAudioFolderName,
+            _ => Path.Combine(RecordedSegmentMediaFolderName, role),
+        };
+
+    public static string GetRecordedSegmentRelativePath(string role, string segmentId, string extension)
+    {
+        string normalizedExtension = string.IsNullOrWhiteSpace(extension)
+            ? string.Empty
+            : extension.StartsWith(".", StringComparison.Ordinal) ? extension : $".{extension}";
+
+        return Path.Combine(GetRecordedSegmentRoleRelativeDirectory(role), $"{segmentId}{normalizedExtension}");
+    }
+
+    public static string GetRecordedSegmentPath(string sessionDir, string role, string segmentId, string extension)
+        => Path.Combine(sessionDir, GetRecordedSegmentRelativePath(role, segmentId, extension));
 
     public static string GetImportedPrimaryVideoRelativePath(string extension)
     {

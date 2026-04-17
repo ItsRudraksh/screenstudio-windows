@@ -17,6 +17,17 @@ public sealed class ExportPipeline
 {
     private readonly Func<FFmpegVideoEncoderSettings, IExportVideoEncoder> _encoderFactory;
 
+    internal static void EnsureExportSupported(RecordingSessionData session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        if (session.UsesSegmentedPrimaryVideo)
+        {
+            throw new InvalidOperationException(
+                "Segmented primary video export is not supported by this build yet.");
+        }
+    }
+
     public ExportPipeline()
         : this(CreateExportEncoder)
     {
@@ -72,6 +83,7 @@ public sealed class ExportPipeline
     {
         // 1. Load session
         var session = SessionLoader.Load(sessionDir);
+        EnsureExportSupported(session);
         var meta = session.Metadata;
         var compiledTimeline = TimelineValidator.Compile(session.TimelineEdits);
         var timelineMapper = new TimelineMapper(compiledTimeline);

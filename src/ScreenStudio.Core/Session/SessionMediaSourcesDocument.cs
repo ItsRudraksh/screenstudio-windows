@@ -72,11 +72,32 @@ public sealed class SessionMediaSourcesDocument
             throw new InvalidDataException($"Media source '{source.Id}' origin is required.");
 
         var segments = (source.Segments ?? Array.Empty<SessionMediaSegment>())
-            .Select(segment => ValidateSegment(source.Id, segment))
+            .Select((segment, index) => ValidateSegment(source.Id, segment, index))
             .ToArray();
 
         if (segments.Length == 0)
             throw new InvalidDataException($"Media source '{source.Id}' must contain at least one segment.");
+
+        var duplicateSegmentId = segments
+            .GroupBy(segment => segment.Id, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault(group => group.Count() > 1);
+        if (duplicateSegmentId is not null)
+            throw new InvalidDataException($"Media source '{source.Id}' contains duplicate segment id '{duplicateSegmentId.Key}'.");
+
+        for (int i = 1; i < segments.Length; i++)
+        {
+            SessionMediaSegment previous = segments[i - 1];
+            SessionMediaSegment current = segments[i];
+            if (current.StartMs < previous.StartMs)
+                throw new InvalidDataException($"Media source '{source.Id}' segments must be ordered by startMs.");
+
+            if (previous.DurationMs is > 0
+                && previous.StartMs + previous.DurationMs > current.StartMs)
+            {
+                throw new InvalidDataException(
+                    $"Media source '{source.Id}' segment '{previous.Id}' overlaps segment '{current.Id}'.");
+            }
+        }
 
         return new SessionMediaSource
         {
@@ -88,7 +109,7 @@ public sealed class SessionMediaSourcesDocument
         };
     }
 
-    private static SessionMediaSegment ValidateSegment(string sourceId, SessionMediaSegment segment)
+    private static SessionMediaSegment ValidateSegment(string sourceId, SessionMediaSegment segment, int index)
     {
         if (string.IsNullOrWhiteSpace(segment.RelativePath))
             throw new InvalidDataException($"Media source '{sourceId}' segment relativePath is required.");
@@ -104,10 +125,19 @@ public sealed class SessionMediaSourcesDocument
         if (segment.StartMs < 0)
             throw new InvalidDataException($"Media source '{sourceId}' segment startMs cannot be negative.");
 
+        if (segment.DurationMs is < 0)
+            throw new InvalidDataException($"Media source '{sourceId}' segment durationMs cannot be negative.");
+
+        string segmentId = string.IsNullOrWhiteSpace(segment.Id)
+            ? $"{sourceId}-segment-{index + 1:000}"
+            : segment.Id.Trim();
+
         return new SessionMediaSegment
         {
+            Id = segmentId,
             RelativePath = string.Join(Path.DirectorySeparatorChar, parts),
             StartMs = segment.StartMs,
+            DurationMs = segment.DurationMs,
         };
     }
 }
@@ -127,7 +157,11 @@ public sealed class SessionMediaSource
 
 public sealed class SessionMediaSegment
 {
+    public string Id { get; init; } = string.Empty;
+
     public string RelativePath { get; init; } = string.Empty;
 
     public double StartMs { get; init; }
+
+    public double? DurationMs { get; init; }
 }

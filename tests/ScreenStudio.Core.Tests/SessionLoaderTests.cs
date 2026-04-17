@@ -230,7 +230,7 @@ public sealed class SessionLoaderTests
     }
 
     [Fact]
-    public void Load_ThrowsClearError_WhenPrimaryScreenUsesSegmentedMedia()
+    public void Load_ThrowsClearError_WhenSegmentedPrimaryScreenHasUnreadableRuntime()
     {
         using var temp = new TemporarySessionDirectory();
         File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-1.mp4"), Array.Empty<byte>());
@@ -271,9 +271,90 @@ public sealed class SessionLoaderTests
                 },
             ],
         }.Save(temp.Path);
+        File.WriteAllText(RecordingRuntimeDocument.GetPath(temp.Path), "{ broken json");
 
         var ex = Assert.Throws<InvalidDataException>(() => SessionLoader.Load(temp.Path));
-        Assert.Contains("segmented media", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("recording_runtime.json", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Load_BuildsRuntimeBackedSegmentedSpans_WhenPrimaryRuntimeIsFinalized()
+    {
+        using var temp = new TemporarySessionDirectory();
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-1.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(temp.Path, "screen-part-2.mp4"), Array.Empty<byte>());
+        File.WriteAllText(
+            Path.Combine(temp.Path, "session_metadata.json"),
+            JsonSerializer.Serialize(new SessionMetadata
+            {
+                Width = 1920,
+                Height = 1080,
+                TargetFps = 60,
+                DurationMs = 2_000,
+                TotalFrames = 120,
+            }, JsonOptions));
+
+        new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                new SessionMediaSource
+                {
+                    Id = "screen-recording",
+                    Role = SessionMediaSourceResolver.ScreenRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-001",
+                            RelativePath = "screen-part-1.mp4",
+                            StartMs = 0,
+                            DurationMs = 1_000,
+                        },
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-002",
+                            RelativePath = "screen-part-2.mp4",
+                            StartMs = 1_000,
+                            DurationMs = 1_000,
+                        },
+                    ],
+                },
+            ],
+        }.Save(temp.Path);
+        new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-001",
+                },
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-002",
+                    StartOffsetMs = 1_000,
+                    DurationMs = 1_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-002",
+                },
+            ],
+        }.Save(temp.Path);
+
+        var loaded = SessionLoader.Load(temp.Path);
+
+        Assert.True(loaded.UsesSegmentedPrimaryVideo);
+        Assert.Equal(Path.Combine(temp.Path, "screen-part-1.mp4"), loaded.ScreenVideoPath);
+        Assert.Equal(2, loaded.Spans.Count);
+        Assert.Equal("screen-recording-segment-001", loaded.Spans[0].PrimaryVideoSegmentId);
+        Assert.Equal("screen-recording-segment-002", loaded.Spans[1].PrimaryVideoSegmentId);
     }
 
     private static void WriteSessionSkeleton(string sessionDir, int width = 1920, int height = 1080)

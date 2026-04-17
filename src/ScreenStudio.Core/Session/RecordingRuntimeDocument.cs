@@ -14,6 +14,7 @@ public sealed class RecordingRuntimeDocument
     public const int CurrentSchemaVersion = 1;
     public const string CurrentRuntimeGeneration = "v2";
     public const string SingleSpanTimelineModel = "single-span";
+    public const string SegmentedSpansTimelineModel = "segmented-spans";
     public const string DisplayCaptureMode = "display";
     public const string RegionCaptureMode = "region";
     public const string PendingFinalizeState = "pending";
@@ -70,7 +71,9 @@ public sealed class RecordingRuntimeDocument
         if (!string.Equals(document.RuntimeGeneration, CurrentRuntimeGeneration, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unsupported recording runtime generation '{document.RuntimeGeneration}'.");
 
-        if (!string.Equals(document.TimelineModel, SingleSpanTimelineModel, StringComparison.OrdinalIgnoreCase))
+        bool isSingleSpanTimeline = string.Equals(document.TimelineModel, SingleSpanTimelineModel, StringComparison.OrdinalIgnoreCase);
+        bool isSegmentedTimeline = string.Equals(document.TimelineModel, SegmentedSpansTimelineModel, StringComparison.OrdinalIgnoreCase);
+        if (!isSingleSpanTimeline && !isSegmentedTimeline)
             throw new InvalidDataException($"Unsupported recording timeline model '{document.TimelineModel}'.");
 
         bool isDisplayCapture = string.Equals(document.CaptureMode, DisplayCaptureMode, StringComparison.OrdinalIgnoreCase);
@@ -90,17 +93,35 @@ public sealed class RecordingRuntimeDocument
             throw new InvalidDataException($"Unsupported recording finalize state '{document.FinalizeState}'.");
 
         var spans = (document.Spans ?? Array.Empty<RecordingRuntimeSpanDocument>())
-            .Select(ValidateSpan)
+            .Select(span => ValidateSpan(span, isSegmentedTimeline))
             .ToArray();
 
         if (spans.Length == 0)
             throw new InvalidDataException("Recording runtime must contain at least one span.");
 
+        for (int i = 1; i < spans.Length; i++)
+        {
+            RecordingRuntimeSpanDocument previous = spans[i - 1];
+            RecordingRuntimeSpanDocument current = spans[i];
+            if (current.StartOffsetMs < previous.StartOffsetMs)
+                throw new InvalidDataException("Recording runtime spans must be ordered by startOffsetMs.");
+
+            if (previous.DurationMs is > 0
+                && previous.StartOffsetMs + previous.DurationMs > current.StartOffsetMs)
+            {
+                throw new InvalidDataException(
+                    $"Recording runtime span '{previous.Id}' overlaps span '{current.Id}'.");
+            }
+        }
+
+        if (isFinalized && spans.Any(span => span.DurationMs is null))
+            throw new InvalidDataException("Finalized recording runtime spans must have durationMs.");
+
         return new RecordingRuntimeDocument
         {
             SchemaVersion = document.SchemaVersion,
             RuntimeGeneration = CurrentRuntimeGeneration,
-            TimelineModel = SingleSpanTimelineModel,
+            TimelineModel = isSegmentedTimeline ? SegmentedSpansTimelineModel : SingleSpanTimelineModel,
             CaptureMode = isRegionCapture ? RegionCaptureMode : DisplayCaptureMode,
             RequestedCaptureMode = string.Equals(document.RequestedCaptureMode, RegionCaptureMode, StringComparison.OrdinalIgnoreCase)
                 ? RegionCaptureMode
@@ -111,7 +132,7 @@ public sealed class RecordingRuntimeDocument
         };
     }
 
-    private static RecordingRuntimeSpanDocument ValidateSpan(RecordingRuntimeSpanDocument span)
+    private static RecordingRuntimeSpanDocument ValidateSpan(RecordingRuntimeSpanDocument span, bool requireSegmentIds)
     {
         if (string.IsNullOrWhiteSpace(span.Id))
             throw new InvalidDataException("Recording runtime span id is required.");
@@ -125,15 +146,34 @@ public sealed class RecordingRuntimeDocument
         if (string.IsNullOrWhiteSpace(span.PrimaryVideoSourceId))
             throw new InvalidDataException($"Recording runtime span '{span.Id}' primaryVideoSourceId is required.");
 
+        if (requireSegmentIds && string.IsNullOrWhiteSpace(span.PrimaryVideoSegmentId))
+            throw new InvalidDataException($"Recording runtime span '{span.Id}' primaryVideoSegmentId is required.");
+
+        if (span.WebcamStartOffsetMs is < 0)
+            throw new InvalidDataException($"Recording runtime span '{span.Id}' webcamStartOffsetMs cannot be negative.");
+
+        if (span.SystemAudioStartOffsetMs is < 0)
+            throw new InvalidDataException($"Recording runtime span '{span.Id}' systemAudioStartOffsetMs cannot be negative.");
+
+        if (span.MicrophoneAudioStartOffsetMs is < 0)
+            throw new InvalidDataException($"Recording runtime span '{span.Id}' microphoneAudioStartOffsetMs cannot be negative.");
+
         return new RecordingRuntimeSpanDocument
         {
             Id = span.Id.Trim(),
             StartOffsetMs = span.StartOffsetMs,
             DurationMs = span.DurationMs,
             PrimaryVideoSourceId = span.PrimaryVideoSourceId.Trim(),
+            PrimaryVideoSegmentId = string.IsNullOrWhiteSpace(span.PrimaryVideoSegmentId) ? null : span.PrimaryVideoSegmentId.Trim(),
             WebcamVideoSourceId = string.IsNullOrWhiteSpace(span.WebcamVideoSourceId) ? null : span.WebcamVideoSourceId.Trim(),
+            WebcamVideoSegmentId = string.IsNullOrWhiteSpace(span.WebcamVideoSegmentId) ? null : span.WebcamVideoSegmentId.Trim(),
+            WebcamStartOffsetMs = span.WebcamStartOffsetMs,
             SystemAudioSourceId = string.IsNullOrWhiteSpace(span.SystemAudioSourceId) ? null : span.SystemAudioSourceId.Trim(),
+            SystemAudioSegmentId = string.IsNullOrWhiteSpace(span.SystemAudioSegmentId) ? null : span.SystemAudioSegmentId.Trim(),
+            SystemAudioStartOffsetMs = span.SystemAudioStartOffsetMs,
             MicrophoneAudioSourceId = string.IsNullOrWhiteSpace(span.MicrophoneAudioSourceId) ? null : span.MicrophoneAudioSourceId.Trim(),
+            MicrophoneAudioSegmentId = string.IsNullOrWhiteSpace(span.MicrophoneAudioSegmentId) ? null : span.MicrophoneAudioSegmentId.Trim(),
+            MicrophoneAudioStartOffsetMs = span.MicrophoneAudioStartOffsetMs,
         };
     }
 }
@@ -148,9 +188,23 @@ public sealed class RecordingRuntimeSpanDocument
 
     public string PrimaryVideoSourceId { get; init; } = string.Empty;
 
+    public string? PrimaryVideoSegmentId { get; init; }
+
     public string? WebcamVideoSourceId { get; init; }
+
+    public string? WebcamVideoSegmentId { get; init; }
+
+    public double? WebcamStartOffsetMs { get; init; }
 
     public string? SystemAudioSourceId { get; init; }
 
+    public string? SystemAudioSegmentId { get; init; }
+
+    public double? SystemAudioStartOffsetMs { get; init; }
+
     public string? MicrophoneAudioSourceId { get; init; }
+
+    public string? MicrophoneAudioSegmentId { get; init; }
+
+    public double? MicrophoneAudioStartOffsetMs { get; init; }
 }

@@ -75,6 +75,102 @@ public sealed class RecordingRuntimeDocumentTests
         Assert.True(loaded.SelectedRegionAppliedToPrimaryMedia);
     }
 
+    [Fact]
+    public void SaveAndLoad_RoundTripsSegmentedSpanRuntime()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var document = new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 1_500,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-001",
+                    SystemAudioSourceId = "system-audio-recording",
+                    SystemAudioSegmentId = "system-audio-recording-segment-001",
+                    SystemAudioStartOffsetMs = 25,
+                },
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-002",
+                    StartOffsetMs = 1_500,
+                    DurationMs = 1_500,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-002",
+                },
+            ],
+        };
+
+        document.Save(temp.Path);
+        RecordingRuntimeDocument loaded = RecordingRuntimeDocument.Load(RecordingRuntimeDocument.GetPath(temp.Path));
+
+        Assert.Equal(RecordingRuntimeDocument.SegmentedSpansTimelineModel, loaded.TimelineModel);
+        Assert.Equal(2, loaded.Spans.Count);
+        Assert.Equal("screen-recording-segment-001", loaded.Spans[0].PrimaryVideoSegmentId);
+        Assert.Equal(25, loaded.Spans[0].SystemAudioStartOffsetMs);
+        Assert.Equal("screen-recording-segment-002", loaded.Spans[1].PrimaryVideoSegmentId);
+    }
+
+    [Fact]
+    public void Save_ThrowsWhenSegmentedSpanOmitsPrimarySegmentId()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var document = new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.PendingFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 1_500,
+                    PrimaryVideoSourceId = "screen-recording",
+                },
+            ],
+        };
+
+        var ex = Assert.Throws<InvalidDataException>(() => document.Save(temp.Path));
+
+        Assert.Contains("primaryVideoSegmentId", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Save_ThrowsWhenFinalizedSegmentedSpanHasNullDuration()
+    {
+        using var temp = new TemporaryDirectory();
+
+        var document = new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = null,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-001",
+                },
+            ],
+        };
+
+        var ex = Assert.Throws<InvalidDataException>(() => document.Save(temp.Path));
+
+        Assert.Contains("durationMs", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     private sealed class TemporaryDirectory : IDisposable
     {
         public TemporaryDirectory()

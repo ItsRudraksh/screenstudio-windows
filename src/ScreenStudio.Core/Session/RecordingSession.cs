@@ -20,10 +20,15 @@ namespace ScreenStudio.Core.Session;
 public sealed class RecordingSession : IDisposable
 {
     private const string SingleSpanRuntimeId = "span-001";
+    private const string ScreenSourceId = "screen-recording";
+    private const string WebcamSourceId = "webcam-recording";
+    private const string SystemAudioSourceId = "system-audio-recording";
+    private const string MicAudioSourceId = "microphone-audio-recording";
 
     // Shared clock — started once, read by all threads
     private readonly HighResolutionClock _clock = new();
     private readonly RecordingLifecycleMarkerStore _lifecycleMarkerStore = new();
+    private readonly List<RecordingSpanPersistenceState> _recordedSpans = [];
 
     // Stream components
     private ScreenCaptureEngine? _screenCapture;
@@ -49,6 +54,7 @@ public sealed class RecordingSession : IDisposable
     private bool _selectedRegionAppliedToPrimaryMedia;
     private int _targetFps = 60;
     private int _bitrateBps = 20_000_000;
+    private RecordingSpanPersistenceState? _activeSpan;
 
     public bool IsRecording { get; private set; }
     public int FrameCount   => _screenCapture?.FrameCount ?? 0;
@@ -167,17 +173,6 @@ public sealed class RecordingSession : IDisposable
             settingsDocument.Save(_outputDir);
         }
 
-        var writer = new SessionOutputWriter();
-        SessionMediaSourcesDocument runtimeMediaSources = BuildRecordedMediaSources(includeWebcam: _webcam is not null);
-        writer.WriteRecordingRuntime(
-            Path.Combine(_outputDir, SessionStoragePaths.RecordingRuntimeFileName),
-            BuildRecordingRuntimeDocument(
-                runtimeMediaSources,
-                RecordingRuntimeDocument.PendingFinalizeState,
-                durationMs: null,
-                _recordingCaptureIntent,
-                _selectedRegionAppliedToPrimaryMedia));
-
         // Pre-warm webcam BEFORE starting the shared clock so that when
         // _nextFrameTicks is set inside StartCapturingAsync(), ElapsedTicks == 0.
         // This means webcam PTS aligns perfectly with screen PTS from frame 1.
@@ -224,6 +219,16 @@ public sealed class RecordingSession : IDisposable
         // Webcam already started above (before clock) — not started again here
         _systemAudioCaptured = _systemAudio!.Start(Path.Combine(_outputDir, SessionStoragePaths.SystemAudioFileName));
         _micAudioCaptured    = _micAudio!.Start(Path.Combine(_outputDir, SessionStoragePaths.MicAudioFileName));
+
+        _activeSpan = CreateSpanPersistenceState(
+            ordinal: _recordedSpans.Count + 1,
+            startOffsetMs: 0,
+            durationMs: null,
+            includeWebcam: _webcam is not null,
+            includeSystemAudio: _systemAudioCaptured,
+            includeMicAudio: _micAudioCaptured);
+        _recordedSpans.Add(_activeSpan);
+        PersistRecordingArtifacts(RecordingRuntimeDocument.PendingFinalizeState, durationMs: null);
 
         IsRecording = true;
         _lifecycleMarkerStore.Save(_outputDir, new RecordingLifecycleMarker
@@ -276,8 +281,6 @@ public sealed class RecordingSession : IDisposable
 
             // Write all metadata/event JSON files
             var writer = new SessionOutputWriter();
-            SessionMediaSourcesDocument mediaSources = BuildRecordedMediaSources(includeWebcam: _webcam is not null);
-
             writer.WriteCursorEvents(
                 Path.Combine(_outputDir, "cursor_events.json"),
                 BuildPersistedCursorSamples(),
@@ -318,20 +321,15 @@ public sealed class RecordingSession : IDisposable
                     WebcamStartOffsetTicks       = _webcam?.StartOffsetTicks ?? 0,
                 });
 
-            writer.WriteMediaSources(
-                Path.Combine(_outputDir, SessionStoragePaths.MediaSourcesFileName),
-                mediaSources);
-            writer.WriteSessionCapabilities(
-                Path.Combine(_outputDir, SessionStoragePaths.SessionCapabilitiesFileName),
-                SessionMediaSourceResolver.CreateCapabilityDocument(mediaSources));
-            writer.WriteRecordingRuntime(
-                Path.Combine(_outputDir, SessionStoragePaths.RecordingRuntimeFileName),
-                BuildRecordingRuntimeDocument(
-                    mediaSources,
-                    RecordingRuntimeDocument.FinalizedFinalizeState,
-                    _clock.Elapsed.TotalMilliseconds,
-                    _recordingCaptureIntent,
-                    _selectedRegionAppliedToPrimaryMedia));
+            if (_activeSpan is not null)
+            {
+                _activeSpan = _activeSpan with { DurationMs = _clock.Elapsed.TotalMilliseconds };
+                _recordedSpans[^1] = _activeSpan;
+            }
+
+            PersistRecordingArtifacts(
+                RecordingRuntimeDocument.FinalizedFinalizeState,
+                _clock.Elapsed.TotalMilliseconds);
 
             completedSuccessfully = true;
         }
@@ -341,6 +339,8 @@ public sealed class RecordingSession : IDisposable
             _recordingCaptureIntent = null;
             _appliedRecordingRegion = null;
             _selectedRegionAppliedToPrimaryMedia = false;
+            _activeSpan = null;
+            _recordedSpans.Clear();
 
             if (!completedSuccessfully)
             {
@@ -353,52 +353,197 @@ public sealed class RecordingSession : IDisposable
         }
     }
 
-    private SessionMediaSourcesDocument BuildRecordedMediaSources(bool includeWebcam)
-    {
-        return SessionMediaSourceResolver.CreateRecordedSessionDocument(
-            includeWebcam: includeWebcam,
-            includeSystemAudio: _systemAudioCaptured,
-            includeMicAudio: _micAudioCaptured);
-    }
-
-    private static RecordingRuntimeDocument BuildRecordingRuntimeDocument(
-        SessionMediaSourcesDocument mediaSources,
+    internal static RecordingPersistenceArtifacts BuildPersistenceArtifacts(
+        IReadOnlyList<RecordingSpanPersistenceState> spans,
         string finalizeState,
         double? durationMs,
         RecordingCaptureIntentContract? recordingCaptureIntent,
         bool selectedRegionAppliedToPrimaryMedia)
     {
-        SessionMediaSource screenSource = mediaSources.Sources.First(source =>
-            string.Equals(source.Role, SessionMediaSourceResolver.ScreenRole, StringComparison.OrdinalIgnoreCase));
-        SessionMediaSource? webcamSource = mediaSources.Sources.FirstOrDefault(source =>
-            string.Equals(source.Role, SessionMediaSourceResolver.WebcamRole, StringComparison.OrdinalIgnoreCase));
-        SessionMediaSource? systemAudioSource = mediaSources.Sources.FirstOrDefault(source =>
-            string.Equals(source.Role, SessionMediaSourceResolver.SystemAudioRole, StringComparison.OrdinalIgnoreCase));
-        SessionMediaSource? micAudioSource = mediaSources.Sources.FirstOrDefault(source =>
-            string.Equals(source.Role, SessionMediaSourceResolver.MicrophoneAudioRole, StringComparison.OrdinalIgnoreCase));
+        ArgumentNullException.ThrowIfNull(spans);
 
-        return new RecordingRuntimeDocument
+        if (spans.Count == 0)
+            throw new InvalidOperationException("At least one recording span is required.");
+
+        var groupedSources = spans
+            .SelectMany(CreateSourceEntries)
+            .GroupBy(entry => entry.SourceId, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new SessionMediaSource
+            {
+                Id = group.Key,
+                Role = group.First().Role,
+                Origin = SessionMediaSourceResolver.RecordedOrigin,
+                Segments = group
+                    .OrderBy(entry => entry.StartOffsetMs)
+                    .Select(entry => new SessionMediaSegment
+                    {
+                        Id = entry.SegmentId,
+                        RelativePath = entry.RelativePath,
+                        StartMs = entry.StartOffsetMs,
+                        DurationMs = entry.DurationMs,
+                    })
+                    .ToArray(),
+            })
+            .OrderBy(source => source.Role, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var mediaSources = new SessionMediaSourcesDocument
         {
+            Sources = groupedSources,
+        };
+
+        var runtime = new RecordingRuntimeDocument
+        {
+            TimelineModel = spans.Count > 1
+                ? RecordingRuntimeDocument.SegmentedSpansTimelineModel
+                : RecordingRuntimeDocument.SingleSpanTimelineModel,
             CaptureMode = selectedRegionAppliedToPrimaryMedia
                 ? RecordingRuntimeDocument.RegionCaptureMode
                 : RecordingRuntimeDocument.DisplayCaptureMode,
             RequestedCaptureMode = recordingCaptureIntent is null ? null : RecordingRuntimeDocument.RegionCaptureMode,
             SelectedRegionAppliedToPrimaryMedia = recordingCaptureIntent is null ? null : selectedRegionAppliedToPrimaryMedia,
             FinalizeState = finalizeState,
-            Spans =
-            [
-                new RecordingRuntimeSpanDocument
+            Spans = spans
+                .OrderBy(span => span.StartOffsetMs)
+                .Select(span => new RecordingRuntimeSpanDocument
                 {
-                    Id = SingleSpanRuntimeId,
-                    StartOffsetMs = 0,
-                    DurationMs = durationMs,
-                    PrimaryVideoSourceId = screenSource.Id,
-                    WebcamVideoSourceId = webcamSource?.Id,
-                    SystemAudioSourceId = systemAudioSource?.Id,
-                    MicrophoneAudioSourceId = micAudioSource?.Id,
-                },
-            ],
+                    Id = span.Id,
+                    StartOffsetMs = span.StartOffsetMs,
+                    DurationMs = span.DurationMs,
+                    PrimaryVideoSourceId = ScreenSourceId,
+                    PrimaryVideoSegmentId = span.ScreenSegmentId,
+                    WebcamVideoSourceId = span.WebcamSegmentId is null ? null : WebcamSourceId,
+                    WebcamVideoSegmentId = span.WebcamSegmentId,
+                    WebcamStartOffsetMs = span.WebcamSegmentId is null ? null : 0,
+                    SystemAudioSourceId = span.SystemAudioSegmentId is null ? null : SystemAudioSourceId,
+                    SystemAudioSegmentId = span.SystemAudioSegmentId,
+                    SystemAudioStartOffsetMs = span.SystemAudioSegmentId is null ? null : 0,
+                    MicrophoneAudioSourceId = span.MicAudioSegmentId is null ? null : MicAudioSourceId,
+                    MicrophoneAudioSegmentId = span.MicAudioSegmentId,
+                    MicrophoneAudioStartOffsetMs = span.MicAudioSegmentId is null ? null : 0,
+                })
+                .ToArray(),
         };
+
+        return new RecordingPersistenceArtifacts
+        {
+            MediaSources = mediaSources,
+            Capabilities = SessionMediaSourceResolver.CreateCapabilityDocument(mediaSources),
+            Runtime = runtime,
+            DurationMs = durationMs,
+        };
+    }
+
+    private RecordingSpanPersistenceState CreateSpanPersistenceState(
+        int ordinal,
+        double startOffsetMs,
+        double? durationMs,
+        bool includeWebcam,
+        bool includeSystemAudio,
+        bool includeMicAudio)
+    {
+        string spanId = ordinal == 1
+            ? SingleSpanRuntimeId
+            : $"span-{ordinal:000}";
+
+        string screenSegmentId = $"{ScreenSourceId}-segment-{ordinal:000}";
+        string? webcamSegmentId = includeWebcam ? $"{WebcamSourceId}-segment-{ordinal:000}" : null;
+        string? systemAudioSegmentId = includeSystemAudio ? $"{SystemAudioSourceId}-segment-{ordinal:000}" : null;
+        string? micAudioSegmentId = includeMicAudio ? $"{MicAudioSourceId}-segment-{ordinal:000}" : null;
+
+        return new RecordingSpanPersistenceState
+        {
+            Id = spanId,
+            StartOffsetMs = startOffsetMs,
+            DurationMs = durationMs,
+            ScreenSegmentId = screenSegmentId,
+            ScreenRelativePath = ResolveRecordedRelativePath(SessionMediaSourceResolver.ScreenRole, screenSegmentId, ordinal, SessionStoragePaths.ScreenVideoFileName),
+            WebcamSegmentId = webcamSegmentId,
+            WebcamRelativePath = webcamSegmentId is null
+                ? null
+                : ResolveRecordedRelativePath(SessionMediaSourceResolver.WebcamRole, webcamSegmentId, ordinal, SessionStoragePaths.WebcamVideoFileName),
+            SystemAudioSegmentId = systemAudioSegmentId,
+            SystemAudioRelativePath = systemAudioSegmentId is null
+                ? null
+                : ResolveRecordedRelativePath(SessionMediaSourceResolver.SystemAudioRole, systemAudioSegmentId, ordinal, SessionStoragePaths.SystemAudioFileName),
+            MicAudioSegmentId = micAudioSegmentId,
+            MicAudioRelativePath = micAudioSegmentId is null
+                ? null
+                : ResolveRecordedRelativePath(SessionMediaSourceResolver.MicrophoneAudioRole, micAudioSegmentId, ordinal, SessionStoragePaths.MicAudioFileName),
+        };
+    }
+
+    private void PersistRecordingArtifacts(string finalizeState, double? durationMs)
+    {
+        var artifacts = BuildPersistenceArtifacts(
+            _recordedSpans,
+            finalizeState,
+            durationMs,
+            _recordingCaptureIntent,
+            _selectedRegionAppliedToPrimaryMedia);
+        var writer = new SessionOutputWriter();
+        writer.WriteMediaSources(
+            Path.Combine(_outputDir, SessionStoragePaths.MediaSourcesFileName),
+            artifacts.MediaSources);
+        writer.WriteSessionCapabilities(
+            Path.Combine(_outputDir, SessionStoragePaths.SessionCapabilitiesFileName),
+            artifacts.Capabilities);
+        writer.WriteRecordingRuntime(
+            Path.Combine(_outputDir, SessionStoragePaths.RecordingRuntimeFileName),
+            artifacts.Runtime);
+    }
+
+    private static IEnumerable<RecordingSourceEntry> CreateSourceEntries(RecordingSpanPersistenceState span)
+    {
+        yield return new RecordingSourceEntry(
+            ScreenSourceId,
+            SessionMediaSourceResolver.ScreenRole,
+            span.ScreenSegmentId,
+            span.ScreenRelativePath,
+            span.StartOffsetMs,
+            span.DurationMs);
+
+        if (span.WebcamSegmentId is not null && span.WebcamRelativePath is not null)
+        {
+            yield return new RecordingSourceEntry(
+                WebcamSourceId,
+                SessionMediaSourceResolver.WebcamRole,
+                span.WebcamSegmentId,
+                span.WebcamRelativePath,
+                span.StartOffsetMs,
+                span.DurationMs);
+        }
+
+        if (span.SystemAudioSegmentId is not null && span.SystemAudioRelativePath is not null)
+        {
+            yield return new RecordingSourceEntry(
+                SystemAudioSourceId,
+                SessionMediaSourceResolver.SystemAudioRole,
+                span.SystemAudioSegmentId,
+                span.SystemAudioRelativePath,
+                span.StartOffsetMs,
+                span.DurationMs);
+        }
+
+        if (span.MicAudioSegmentId is not null && span.MicAudioRelativePath is not null)
+        {
+            yield return new RecordingSourceEntry(
+                MicAudioSourceId,
+                SessionMediaSourceResolver.MicrophoneAudioRole,
+                span.MicAudioSegmentId,
+                span.MicAudioRelativePath,
+                span.StartOffsetMs,
+                span.DurationMs);
+        }
+    }
+
+    private static string ResolveRecordedRelativePath(string role, string segmentId, int ordinal, string legacyFileName)
+    {
+        if (ordinal == 1)
+            return legacyFileName;
+
+        string extension = Path.GetExtension(legacyFileName);
+        return SessionStoragePaths.GetRecordedSegmentRelativePath(role, segmentId, extension);
     }
 
     private void ConfigurePrimaryCaptureForRecording(RecordingRegionContract? recordingRegion)
@@ -504,4 +649,48 @@ public sealed class RecordingSession : IDisposable
         _encoder?.Dispose();
         _frameQueue?.Dispose();
     }
+
+    internal sealed record RecordingPersistenceArtifacts
+    {
+        public required SessionMediaSourcesDocument MediaSources { get; init; }
+
+        public required SessionCapabilitiesDocument Capabilities { get; init; }
+
+        public required RecordingRuntimeDocument Runtime { get; init; }
+
+        public double? DurationMs { get; init; }
+    }
+
+    internal sealed record RecordingSpanPersistenceState
+    {
+        public required string Id { get; init; }
+
+        public required double StartOffsetMs { get; init; }
+
+        public required double? DurationMs { get; init; }
+
+        public required string ScreenSegmentId { get; init; }
+
+        public required string ScreenRelativePath { get; init; }
+
+        public string? WebcamSegmentId { get; init; }
+
+        public string? WebcamRelativePath { get; init; }
+
+        public string? SystemAudioSegmentId { get; init; }
+
+        public string? SystemAudioRelativePath { get; init; }
+
+        public string? MicAudioSegmentId { get; init; }
+
+        public string? MicAudioRelativePath { get; init; }
+    }
+
+    private sealed record RecordingSourceEntry(
+        string SourceId,
+        string Role,
+        string SegmentId,
+        string RelativePath,
+        double StartOffsetMs,
+        double? DurationMs);
 }

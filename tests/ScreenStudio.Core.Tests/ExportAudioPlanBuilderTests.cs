@@ -187,6 +187,79 @@ public class ExportAudioPlanBuilderTests
     }
 
     [Fact]
+    public void Build_SegmentedSystemAndMicAudio_AddWarningsInsteadOfSilentlyPretendingSupport()
+    {
+        var session = CreateSessionData(
+            systemAudioPath: null,
+            micAudioPath: null,
+            segmentedSystemAudio: true,
+            segmentedMicAudio: true);
+
+        var plan = AudioExportPlanBuilder.Build(
+            session,
+            CreateTimeline(),
+            new ExportSettings
+            {
+                SystemAudioEnabled = true,
+                MicrophoneAudioEnabled = true,
+            });
+
+        Assert.False(plan.HasAudio);
+        Assert.Empty(plan.Inputs);
+        Assert.Contains(plan.Warnings!, warning => warning.Contains("segmented system-audio playback", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(plan.Warnings!, warning => warning.Contains("segmented microphone-audio playback", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Build_SegmentedPrimaryImportedAudio_AddsWarningAndSkipsSourceTimelineAudio()
+    {
+        var session = CreateSessionData(systemAudioPath: null, micAudioPath: null, segmentedPrimaryVideo: true);
+        session = new RecordingSessionData
+        {
+            SessionDir = session.SessionDir,
+            ScreenVideoPath = session.ScreenVideoPath,
+            SystemAudioPath = session.SystemAudioPath,
+            MicAudioPath = session.MicAudioPath,
+            WebcamVideoPath = session.WebcamVideoPath,
+            Media = session.Media,
+            Capabilities = new ResolvedSessionCapabilities
+            {
+                HasImportedMedia = true,
+                HasMediaSourceManifest = true,
+                SupportsSegmentedPrimaryVideo = true,
+            },
+            Metadata = new SessionMetadata
+            {
+                DurationMs = 5_000,
+                ClockFrequency = 10_000_000,
+                ImportedPrimaryAudioAvailable = true,
+            },
+            InitialExportSettings = session.InitialExportSettings,
+            RecordingRegion = session.RecordingRegion,
+            RecordingCaptureIntent = session.RecordingCaptureIntent,
+            RecordingRuntime = session.RecordingRuntime,
+            Spans = session.Spans,
+            TimelineEdits = session.TimelineEdits,
+            ManualZoom = session.ManualZoom,
+            WebcamLayout = session.WebcamLayout,
+            CursorVisibility = session.CursorVisibility,
+            SegmentVolume = session.SegmentVolume,
+            CursorEvents = session.CursorEvents,
+            ClickEvents = session.ClickEvents,
+            KeyboardEvents = session.KeyboardEvents,
+        };
+
+        var plan = AudioExportPlanBuilder.Build(
+            session,
+            CreateTimeline(),
+            new ExportSettings());
+
+        Assert.False(plan.HasAudio);
+        Assert.Empty(plan.Inputs);
+        Assert.Contains(plan.Warnings!, warning => warning.Contains("segmented primary video", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void Build_ClickSoundsEnabled_MapsOnlyDownEventsInRetainedRegions()
     {
         string clickPath = CreateTempAudioFile();
@@ -302,7 +375,10 @@ public class ExportAudioPlanBuilderTests
         string? systemAudioPath,
         string? micAudioPath,
         ScreenStudio.Core.PostProcessing.ClickEventData[]? clickEvents = null,
-        SegmentVolumeDocument? segmentVolume = null)
+        SegmentVolumeDocument? segmentVolume = null,
+        bool segmentedPrimaryVideo = false,
+        bool segmentedSystemAudio = false,
+        bool segmentedMicAudio = false)
         => new()
         {
             SessionDir = "session",
@@ -315,18 +391,142 @@ public class ExportAudioPlanBuilderTests
                 SessionDir = "session",
                 Capabilities = new ResolvedSessionCapabilities
                 {
-                    SupportsContinuousPrimaryVideo = true,
+                    SupportsContinuousPrimaryVideo = !segmentedPrimaryVideo,
                     SupportsContinuousSystemAudio = systemAudioPath is not null,
                     SupportsContinuousMicAudio = micAudioPath is not null,
+                    SupportsSegmentedPrimaryVideo = segmentedPrimaryVideo,
+                    SupportsSegmentedSystemAudio = segmentedSystemAudio,
+                    SupportsSegmentedMicAudio = segmentedMicAudio,
                 },
-                Sources = Array.Empty<ResolvedSessionMediaSource>(),
+                Sources =
+                [
+                    new ResolvedSessionMediaSource
+                    {
+                        Id = "screen-recording",
+                        Role = SessionMediaSourceResolver.ScreenRole,
+                        Origin = SessionMediaSourceResolver.RecordedOrigin,
+                        Segments = segmentedPrimaryVideo
+                            ? [
+                                new ResolvedSessionMediaSegment
+                                {
+                                    Id = "screen-recording-segment-001",
+                                    RelativePath = "media\\screen\\segment-001.mp4",
+                                    FullPath = "media\\screen\\segment-001.mp4",
+                                    Exists = true,
+                                    StartMs = 0,
+                                    DurationMs = 2500,
+                                },
+                                new ResolvedSessionMediaSegment
+                                {
+                                    Id = "screen-recording-segment-002",
+                                    RelativePath = "media\\screen\\segment-002.mp4",
+                                    FullPath = "media\\screen\\segment-002.mp4",
+                                    Exists = true,
+                                    StartMs = 2500,
+                                    DurationMs = 2500,
+                                },
+                            ]
+                            : [
+                                new ResolvedSessionMediaSegment
+                                {
+                                    Id = "screen-recording-segment-001",
+                                    RelativePath = "screen.mp4",
+                                    FullPath = "screen.mp4",
+                                    Exists = true,
+                                    StartMs = 0,
+                                    DurationMs = 5000,
+                                },
+                            ],
+                    },
+                    new ResolvedSessionMediaSource
+                    {
+                        Id = "system-audio-recording",
+                        Role = SessionMediaSourceResolver.SystemAudioRole,
+                        Origin = SessionMediaSourceResolver.RecordedOrigin,
+                        Segments = segmentedSystemAudio
+                            ? [
+                                new ResolvedSessionMediaSegment
+                                {
+                                    Id = "system-audio-recording-segment-001",
+                                    RelativePath = "media\\system-audio\\segment-001.wav",
+                                    FullPath = "media\\system-audio\\segment-001.wav",
+                                    Exists = true,
+                                    StartMs = 0,
+                                    DurationMs = 2500,
+                                },
+                                new ResolvedSessionMediaSegment
+                                {
+                                    Id = "system-audio-recording-segment-002",
+                                    RelativePath = "media\\system-audio\\segment-002.wav",
+                                    FullPath = "media\\system-audio\\segment-002.wav",
+                                    Exists = true,
+                                    StartMs = 2500,
+                                    DurationMs = 2500,
+                                },
+                            ]
+                            : Array.Empty<ResolvedSessionMediaSegment>(),
+                    },
+                    new ResolvedSessionMediaSource
+                    {
+                        Id = "microphone-audio-recording",
+                        Role = SessionMediaSourceResolver.MicrophoneAudioRole,
+                        Origin = SessionMediaSourceResolver.RecordedOrigin,
+                        Segments = segmentedMicAudio
+                            ? [
+                                new ResolvedSessionMediaSegment
+                                {
+                                    Id = "microphone-audio-recording-segment-001",
+                                    RelativePath = "media\\microphone-audio\\segment-001.wav",
+                                    FullPath = "media\\microphone-audio\\segment-001.wav",
+                                    Exists = true,
+                                    StartMs = 0,
+                                    DurationMs = 2500,
+                                },
+                                new ResolvedSessionMediaSegment
+                                {
+                                    Id = "microphone-audio-recording-segment-002",
+                                    RelativePath = "media\\microphone-audio\\segment-002.wav",
+                                    FullPath = "media\\microphone-audio\\segment-002.wav",
+                                    Exists = true,
+                                    StartMs = 2500,
+                                    DurationMs = 2500,
+                                },
+                            ]
+                            : Array.Empty<ResolvedSessionMediaSegment>(),
+                    },
+                ],
             },
             Capabilities = new ResolvedSessionCapabilities
             {
-                SupportsContinuousPrimaryVideo = true,
+                SupportsContinuousPrimaryVideo = !segmentedPrimaryVideo,
                 SupportsContinuousSystemAudio = systemAudioPath is not null,
                 SupportsContinuousMicAudio = micAudioPath is not null,
+                SupportsSegmentedPrimaryVideo = segmentedPrimaryVideo,
+                SupportsSegmentedSystemAudio = segmentedSystemAudio,
+                SupportsSegmentedMicAudio = segmentedMicAudio,
             },
+            Spans = segmentedPrimaryVideo
+                ? [
+                    new RecordingSessionSpanData
+                    {
+                        Id = "span-001",
+                        StartOffsetMs = 0,
+                        DurationMs = 2500,
+                        PrimaryVideoSourceId = "screen-recording",
+                        PrimaryVideoSegmentId = "screen-recording-segment-001",
+                        PrimaryVideoPath = "media\\screen\\segment-001.mp4",
+                    },
+                    new RecordingSessionSpanData
+                    {
+                        Id = "span-002",
+                        StartOffsetMs = 2500,
+                        DurationMs = 2500,
+                        PrimaryVideoSourceId = "screen-recording",
+                        PrimaryVideoSegmentId = "screen-recording-segment-002",
+                        PrimaryVideoPath = "media\\screen\\segment-002.mp4",
+                    },
+                ]
+                : Array.Empty<RecordingSessionSpanData>(),
             Metadata = new SessionMetadata
             {
                 DurationMs = 5_000,
@@ -334,6 +534,7 @@ public class ExportAudioPlanBuilderTests
                 SystemAudioStartOffsetTicks = 0,
                 MicAudioStartOffsetTicks = 5_000,
             },
+            RecordingRuntime = null,
             InitialExportSettings = null,
             RecordingRegion = null,
             RecordingCaptureIntent = null,

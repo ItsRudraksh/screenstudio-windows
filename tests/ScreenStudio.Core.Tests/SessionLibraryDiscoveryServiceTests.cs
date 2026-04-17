@@ -175,7 +175,7 @@ public sealed class SessionLibraryDiscoveryServiceTests
     }
 
     [Fact]
-    public void Discover_ReturnsIncomplete_WhenPrimaryVideoUsesSegmentedMedia()
+    public void Discover_ReturnsIncomplete_WhenSegmentedPrimaryMediaHasNoRuntimeManifest()
     {
         using var temp = new TemporaryDirectory();
         string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
@@ -223,7 +223,78 @@ public sealed class SessionLibraryDiscoveryServiceTests
         SessionLibraryEntry entry = Assert.Single(service.Discover());
         Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
         Assert.False(entry.CanOpen);
-        Assert.Equal("Primary video uses segmented media not supported by this build yet.", entry.StatusDetail);
+        Assert.Equal("Segmented primary media requires recording_runtime.json.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_ReturnsValid_WhenSegmentedPrimaryMediaHasFinalizedRuntime()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        File.WriteAllBytes(Path.Combine(sessionDir, "screen-part-1.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(sessionDir, "screen-part-2.mp4"), Array.Empty<byte>());
+        WriteMetadata(sessionDir, DateTime.UtcNow, durationMs: 4_000, width: 1920, height: 1080);
+
+        new SessionMediaSourcesDocument
+        {
+            Sources =
+            [
+                new SessionMediaSource
+                {
+                    Id = "screen-recording",
+                    Role = SessionMediaSourceResolver.ScreenRole,
+                    Origin = SessionMediaSourceResolver.RecordedOrigin,
+                    Segments =
+                    [
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-001",
+                            RelativePath = "screen-part-1.mp4",
+                            StartMs = 0,
+                            DurationMs = 2_000,
+                        },
+                        new SessionMediaSegment
+                        {
+                            Id = "screen-recording-segment-002",
+                            RelativePath = "screen-part-2.mp4",
+                            StartMs = 2_000,
+                            DurationMs = 2_000,
+                        },
+                    ],
+                },
+            ],
+        }.Save(sessionDir);
+        new RecordingRuntimeDocument
+        {
+            TimelineModel = RecordingRuntimeDocument.SegmentedSpansTimelineModel,
+            FinalizeState = RecordingRuntimeDocument.FinalizedFinalizeState,
+            Spans =
+            [
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-001",
+                    StartOffsetMs = 0,
+                    DurationMs = 2_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-001",
+                },
+                new RecordingRuntimeSpanDocument
+                {
+                    Id = "span-002",
+                    StartOffsetMs = 2_000,
+                    DurationMs = 2_000,
+                    PrimaryVideoSourceId = "screen-recording",
+                    PrimaryVideoSegmentId = "screen-recording-segment-002",
+                },
+            ],
+        }.Save(sessionDir);
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Valid, entry.Status);
+        Assert.True(entry.CanOpen);
+        Assert.Equal("Ready to open.", entry.StatusDetail);
     }
 
     [Fact]

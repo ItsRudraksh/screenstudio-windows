@@ -89,6 +89,7 @@ public static class SessionMediaSourceResolver
             [
                 new SessionMediaSegment
                 {
+                    Id = $"{id}-segment-001",
                     RelativePath = relativePath,
                     StartMs = 0,
                 },
@@ -140,6 +141,7 @@ public static class SessionMediaSourceResolver
             [
                 new ResolvedSessionMediaSegment
                 {
+                    Id = $"{id}-segment-001",
                     RelativePath = fileName,
                     FullPath = fullPath,
                     Exists = true,
@@ -164,10 +166,12 @@ public static class SessionMediaSourceResolver
                         string fullPath = Path.GetFullPath(Path.Combine(sessionDir, segment.RelativePath));
                         return new ResolvedSessionMediaSegment
                         {
+                            Id = segment.Id,
                             RelativePath = segment.RelativePath,
                             FullPath = fullPath,
                             Exists = File.Exists(fullPath),
                             StartMs = segment.StartMs,
+                            DurationMs = segment.DurationMs,
                         };
                     })
                     .ToArray(),
@@ -200,6 +204,10 @@ public static class SessionMediaSourceResolver
             SupportsContinuousWebcamVideo = webcam?.TryGetContinuousPath(out _) == true,
             SupportsContinuousSystemAudio = systemAudio?.TryGetContinuousPath(out _) == true,
             SupportsContinuousMicAudio = micAudio?.TryGetContinuousPath(out _) == true,
+            SupportsSegmentedPrimaryVideo = primaryScreen?.HasAllSegmentsPresent == true && primaryScreen.IsSegmented,
+            SupportsSegmentedWebcamVideo = webcam?.HasAllSegmentsPresent == true && webcam.IsSegmented,
+            SupportsSegmentedSystemAudio = systemAudio?.HasAllSegmentsPresent == true && systemAudio.IsSegmented,
+            SupportsSegmentedMicAudio = micAudio?.HasAllSegmentsPresent == true && micAudio.IsSegmented,
         };
     }
 }
@@ -230,7 +238,9 @@ public sealed class ResolvedSessionMedia
 
     public bool HasAnyKnownMedia => Sources.Count > 0;
 
-    public bool HasOpenablePrimaryVideo => PrimaryScreenSource?.TryGetContinuousPath(out _) == true;
+    public bool HasOpenablePrimaryVideo
+        => PrimaryScreenSource?.TryGetContinuousPath(out _) == true
+            || PrimaryScreenSource?.HasAllSegmentsPresent == true;
 }
 
 public sealed class ResolvedSessionCapabilities
@@ -250,6 +260,14 @@ public sealed class ResolvedSessionCapabilities
     public bool SupportsContinuousSystemAudio { get; init; }
 
     public bool SupportsContinuousMicAudio { get; init; }
+
+    public bool SupportsSegmentedPrimaryVideo { get; init; }
+
+    public bool SupportsSegmentedWebcamVideo { get; init; }
+
+    public bool SupportsSegmentedSystemAudio { get; init; }
+
+    public bool SupportsSegmentedMicAudio { get; init; }
 }
 
 public sealed class ResolvedSessionMediaSource
@@ -265,6 +283,10 @@ public sealed class ResolvedSessionMediaSource
     public required IReadOnlyList<ResolvedSessionMediaSegment> Segments { get; init; }
 
     public bool Exists => Segments.Any(segment => segment.Exists);
+
+    public bool HasAllSegmentsPresent => Segments.Count > 0 && Segments.All(segment => segment.Exists);
+
+    public bool IsSegmented => Segments.Count > 1;
 
     public bool IsScreen => string.Equals(Role, SessionMediaSourceResolver.ScreenRole, StringComparison.OrdinalIgnoreCase);
 
@@ -291,10 +313,23 @@ public sealed class ResolvedSessionMediaSource
         fullPath = segment.FullPath;
         return true;
     }
+
+    public bool TryGetSegment(string? segmentId, out ResolvedSessionMediaSegment? segment)
+    {
+        segment = null;
+        if (string.IsNullOrWhiteSpace(segmentId))
+            return false;
+
+        segment = Segments.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, segmentId, StringComparison.OrdinalIgnoreCase));
+        return segment is not null;
+    }
 }
 
 public sealed class ResolvedSessionMediaSegment
 {
+    public required string Id { get; init; }
+
     public required string RelativePath { get; init; }
 
     public required string FullPath { get; init; }
@@ -302,4 +337,6 @@ public sealed class ResolvedSessionMediaSegment
     public required bool Exists { get; init; }
 
     public required double StartMs { get; init; }
+
+    public double? DurationMs { get; init; }
 }

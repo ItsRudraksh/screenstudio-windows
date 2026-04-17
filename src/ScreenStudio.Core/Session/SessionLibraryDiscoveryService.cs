@@ -127,17 +127,34 @@ public sealed class SessionLibraryDiscoveryService
             }
         }
 
-        bool hasVideo = media?.HasOpenablePrimaryVideo == true;
-        bool hasUnsupportedSegmentedPrimary = media?.PrimaryScreenSource is not null
-            && media.Capabilities.HasSegmentedMedia
-            && !media.Capabilities.SupportsContinuousPrimaryVideo;
-        var status = ResolveStatus(hasVideo, metadata, metadataUnreadable, lifecycleMarkerUnreadable, mediaUnreadable);
+        RecordingRuntimeDocument? runtime = TryLoadRecordingRuntime(sessionDir, out bool runtimeUnreadable);
+
+        var segmentedInspection = InspectSegmentedPrimary(media, runtime, runtimeUnreadable);
+        bool hasVideo = media?.PrimaryScreenSource?.TryGetContinuousPath(out _) == true;
+        bool hasPrimary = hasVideo || segmentedInspection.IsOpenablePrimary;
+        var status = ResolveStatus(
+            hasPrimary,
+            metadata,
+            metadataUnreadable,
+            lifecycleMarkerUnreadable,
+            mediaUnreadable,
+            runtimeUnreadable,
+            segmentedInspection);
         return new SessionLibraryEntry
         {
             SessionDir = sessionDir,
             SessionId = Path.GetFileName(sessionDir),
             Status = status,
-            StatusDetail = BuildStatusDetail(status, hasVideo, hasMetadata, metadataUnreadable, lifecycleMarker, lifecycleMarkerUnreadable, mediaUnreadable, hasUnsupportedSegmentedPrimary),
+            StatusDetail = BuildStatusDetail(
+                status,
+                hasPrimary,
+                hasMetadata,
+                metadataUnreadable,
+                lifecycleMarker,
+                lifecycleMarkerUnreadable,
+                mediaUnreadable,
+                runtimeUnreadable,
+                segmentedInspection),
             SortTimestampUtc = metadata?.StartTimeUtc.ToUniversalTime()
                 ?? lifecycleMarker?.RecordingStartTimeUtc?.ToUniversalTime()
                 ?? lifecycleMarker?.UpdatedUtc.ToUniversalTime()
@@ -159,30 +176,36 @@ public sealed class SessionLibraryDiscoveryService
     }
 
     private static SessionLibraryEntryStatus ResolveStatus(
-        bool hasVideo,
+        bool hasPrimary,
         SessionMetadata? metadata,
         bool metadataUnreadable,
         bool lifecycleMarkerUnreadable,
-        bool mediaUnreadable)
+        bool mediaUnreadable,
+        bool runtimeUnreadable,
+        SegmentedPrimaryInspection segmentedInspection)
     {
-        if (hasVideo && metadata is not null)
-            return SessionLibraryEntryStatus.Valid;
-
-        if (metadataUnreadable || lifecycleMarkerUnreadable || mediaUnreadable)
+        if (metadataUnreadable || lifecycleMarkerUnreadable || mediaUnreadable || runtimeUnreadable)
             return SessionLibraryEntryStatus.Corrupt;
+
+        if (segmentedInspection.IsIncomplete)
+            return SessionLibraryEntryStatus.Incomplete;
+
+        if (hasPrimary && metadata is not null)
+            return SessionLibraryEntryStatus.Valid;
 
         return SessionLibraryEntryStatus.Incomplete;
     }
 
     private static string BuildStatusDetail(
         SessionLibraryEntryStatus status,
-        bool hasVideo,
+        bool hasPrimary,
         bool hasMetadata,
         bool metadataUnreadable,
         RecordingLifecycleMarker? lifecycleMarker,
         bool lifecycleMarkerUnreadable,
         bool mediaUnreadable,
-        bool hasUnsupportedSegmentedPrimary)
+        bool runtimeUnreadable,
+        SegmentedPrimaryInspection segmentedInspection)
     {
         return status switch
         {
@@ -190,10 +213,11 @@ public sealed class SessionLibraryDiscoveryService
             SessionLibraryEntryStatus.Corrupt when metadataUnreadable => "session_metadata.json could not be read.",
             SessionLibraryEntryStatus.Corrupt when lifecycleMarkerUnreadable => "recording_lifecycle.json could not be read.",
             SessionLibraryEntryStatus.Corrupt when mediaUnreadable => "Session media manifest could not be read.",
-            SessionLibraryEntryStatus.Incomplete when hasUnsupportedSegmentedPrimary => "Primary video uses segmented media not supported by this build yet.",
-            SessionLibraryEntryStatus.Incomplete when lifecycleMarker is not null => BuildInterruptedStatusDetail(lifecycleMarker.State, hasVideo, hasMetadata),
-            SessionLibraryEntryStatus.Incomplete when !hasVideo && !hasMetadata => "Missing primary video and session metadata.",
-            SessionLibraryEntryStatus.Incomplete when !hasVideo => "Missing primary video.",
+            SessionLibraryEntryStatus.Corrupt when runtimeUnreadable => "recording_runtime.json could not be read for this session.",
+            SessionLibraryEntryStatus.Incomplete when !string.IsNullOrWhiteSpace(segmentedInspection.StatusDetail) => segmentedInspection.StatusDetail,
+            SessionLibraryEntryStatus.Incomplete when lifecycleMarker is not null => BuildInterruptedStatusDetail(lifecycleMarker.State, hasPrimary, hasMetadata),
+            SessionLibraryEntryStatus.Incomplete when !hasPrimary && !hasMetadata => "Missing primary video and session metadata.",
+            SessionLibraryEntryStatus.Incomplete when !hasPrimary => "Missing primary video.",
             SessionLibraryEntryStatus.Incomplete when !hasMetadata => "Missing session_metadata.json.",
             _ => "Session is not openable.",
         };
@@ -237,6 +261,87 @@ public sealed class SessionLibraryDiscoveryService
             .Select(Path.GetFileName)
             .Any(name => name is not null && SessionStoragePaths.IsKnownSessionArtifact(name));
 
+    private static RecordingRuntimeDocument? TryLoadRecordingRuntime(string sessionDir, out bool unreadable)
+    {
+        unreadable = false;
+        string path = RecordingRuntimeDocument.GetPath(sessionDir);
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            return RecordingRuntimeDocument.Load(path);
+        }
+        catch
+        {
+            unreadable = true;
+            return null;
+        }
+    }
+
+    private static SegmentedPrimaryInspection InspectSegmentedPrimary(
+        ResolvedSessionMedia? media,
+        RecordingRuntimeDocument? runtime,
+        bool runtimeUnreadable)
+    {
+        if (media?.PrimaryScreenSource is not ResolvedSessionMediaSource primarySource || !primarySource.IsSegmented)
+            return SegmentedPrimaryInspection.NotSegmented;
+
+        if (runtimeUnreadable)
+            return new SegmentedPrimaryInspection(false, false, "recording_runtime.json could not be read for this segmented session.");
+
+        if (runtime is null)
+            return new SegmentedPrimaryInspection(false, false, "Segmented primary media requires recording_runtime.json.");
+
+        if (string.Equals(runtime.FinalizeState, RecordingRuntimeDocument.PendingFinalizeState, StringComparison.OrdinalIgnoreCase))
+            return new SegmentedPrimaryInspection(false, true, "Segmented recording is still pending finalization.");
+
+        var sourcesById = media.Sources.ToDictionary(source => source.Id, StringComparer.OrdinalIgnoreCase);
+
+        foreach (RecordingRuntimeSpanDocument span in runtime.Spans)
+        {
+            if (!sourcesById.TryGetValue(span.PrimaryVideoSourceId, out ResolvedSessionMediaSource? spanPrimarySource))
+            {
+                return new SegmentedPrimaryInspection(
+                    false,
+                    true,
+                    $"Segmented primary span '{span.Id}' references an unknown primary source.");
+            }
+
+            string? primarySegmentId = span.PrimaryVideoSegmentId;
+            if (string.IsNullOrWhiteSpace(primarySegmentId))
+            {
+                if (spanPrimarySource.Segments.Count != 1)
+                {
+                    return new SegmentedPrimaryInspection(
+                        false,
+                        true,
+                        $"Segmented primary span '{span.Id}' is missing its primary segment id.");
+                }
+
+                primarySegmentId = spanPrimarySource.Segments[0].Id;
+            }
+
+            if (!spanPrimarySource.TryGetSegment(primarySegmentId, out ResolvedSessionMediaSegment? segment) || segment is null)
+            {
+                return new SegmentedPrimaryInspection(
+                    false,
+                    true,
+                    $"Segmented primary span '{span.Id}' references a missing primary segment.");
+            }
+
+            if (!segment.Exists)
+            {
+                return new SegmentedPrimaryInspection(
+                    false,
+                    true,
+                    $"Segmented primary span '{span.Id}' references a primary segment file that is missing.");
+            }
+        }
+
+        return new SegmentedPrimaryInspection(true, false, null);
+    }
+
     private static DateTime SafeGetDirectoryTimestampUtc(string sessionDir)
     {
         try
@@ -257,5 +362,13 @@ public sealed class SessionLibraryDiscoveryService
         {
             return DateTime.MinValue;
         }
+    }
+
+    private readonly record struct SegmentedPrimaryInspection(
+        bool IsOpenablePrimary,
+        bool IsIncomplete,
+        string? StatusDetail)
+    {
+        public static SegmentedPrimaryInspection NotSegmented => new(false, false, null);
     }
 }

@@ -6,6 +6,9 @@ namespace ScreenStudio.Core.Export;
 public static class AudioExportPlanBuilder
 {
     private const string BuiltInClickSoundRelativePath = "Assets\\audio\\click-default.wav";
+    private const string SegmentedPrimaryAudioWarning = "Imported primary audio was skipped because segmented primary video is not supported by this build yet.";
+    private const string SegmentedSystemAudioWarning = "System audio was skipped because segmented system-audio playback is not supported by this build yet.";
+    private const string SegmentedMicrophoneAudioWarning = "Microphone audio was skipped because segmented microphone-audio playback is not supported by this build yet.";
 
     public static AudioExportPlan Build(
         RecordingSessionData session,
@@ -23,6 +26,13 @@ public static class AudioExportPlanBuilder
             ? session.Metadata.ClockFrequency
             : System.Diagnostics.Stopwatch.Frequency;
 
+        if (settings.SystemAudioEnabled
+            && session.SystemAudioPath is null
+            && session.Media.SystemAudioSource?.IsSegmented == true)
+        {
+            warnings.Add(SegmentedSystemAudioWarning);
+        }
+
         if (session.SystemAudioPath is not null && settings.SystemAudioEnabled)
         {
             inputs.Add(new AudioExportInput(
@@ -33,6 +43,13 @@ public static class AudioExportPlanBuilder
                 AudioExportInputRole.SystemAudio,
                 AudioInputTimingMode.SourceTimeline,
                 SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
+        }
+
+        if (settings.MicrophoneAudioEnabled
+            && session.MicAudioPath is null
+            && session.Media.MicrophoneAudioSource?.IsSegmented == true)
+        {
+            warnings.Add(SegmentedMicrophoneAudioWarning);
         }
 
         if (session.MicAudioPath is not null && settings.MicrophoneAudioEnabled)
@@ -47,7 +64,7 @@ public static class AudioExportPlanBuilder
                 SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
 
-        TryAddImportedPrimaryAudioInput(inputs, session);
+        TryAddImportedPrimaryAudioInput(inputs, warnings, session);
 
         TryAddBackgroundMusicInput(inputs, warnings, settings);
         TryAddClickSoundsInput(inputs, warnings, session, timeline, settings, clickSoundAssetPath);
@@ -141,8 +158,17 @@ public static class AudioExportPlanBuilder
 
     private static void TryAddImportedPrimaryAudioInput(
         List<AudioExportInput> inputs,
+        List<string> warnings,
         RecordingSessionData session)
     {
+        if (session.UsesSegmentedPrimaryVideo)
+        {
+            if (session.Capabilities.HasImportedMedia && session.Metadata.ImportedPrimaryAudioAvailable)
+                warnings.Add(SegmentedPrimaryAudioWarning);
+
+            return;
+        }
+
         if (!session.Capabilities.HasImportedMedia
             || !session.Metadata.ImportedPrimaryAudioAvailable
             || string.IsNullOrWhiteSpace(session.ScreenVideoPath))
