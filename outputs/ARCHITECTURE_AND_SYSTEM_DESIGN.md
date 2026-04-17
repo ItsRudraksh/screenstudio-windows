@@ -2,80 +2,86 @@
 
 ## Document Purpose
 
-This document describes the implemented architecture of the repository after the post-V1 work completed through Phase 11E.
+This document describes the implemented architecture of the repository after the completed post-V2 program through Phase 14B.
 
 It focuses on:
 
 - subsystem boundaries
-- runtime and data flow
 - session persistence contracts
+- recording/runtime flow
+- session loading and compatibility behavior
 - preview/export reconstruction
-- post-V1 editing and shell features
+- export-engine-v2 staging and concurrency
 
-It is written from code-backed repository state, not from roadmap intent.
+It is written from code-backed repository state, not roadmap intent.
 
 ## Current Baseline
 
 The system now consists of:
 
 - a WinUI 3 desktop shell in `ScreenStudio.App`
-- a capture, session, editing, export, and compositing core in `ScreenStudio.Core`
-- a non-destructive session model where recorded media stays stable and authored behavior is layered on through persisted JSON documents and export settings
+- a capture, session, editing, preview, export, and compositing core in `ScreenStudio.Core`
+- a folder-backed session model that supports legacy sessions plus additive runtime/media manifests
+- a unified recording path that now supports imported-video sessions, true region recording, segmented pause/resume runtime, and staged/concurrent export
 
-The implemented baseline includes the V1 foundation plus post-V1 work through:
+The implemented baseline includes:
 
-- Phase 7A-7D
-- Phase 8A-8E
-- Phase 9A-9E
-- Phase 10A-10E
-- Phase 11A-11E
+- V1 foundation through Phase 6
+- V2 work through Phase 11E
+- V3 work through Phase 14B
 
 ## Architectural Principles
 
 ### 1. Session artifacts are the source of truth
 
-The system records media and telemetry into a session folder, then reloads that folder later for preview and export. The app does not rely on in-memory-only recording state for final rendering.
+The application records or imports media into a session folder, then reloads that folder for preview and export. Final rendering does not depend on transient in-memory recording state.
 
-### 2. Capture and presentation are deliberately separate
+### 2. Capture and presentation remain deliberately separate
 
-The recording path captures:
+The recording path captures source media and telemetry:
 
-- screen video
-- optional webcam video
-- audio tracks
-- input telemetry
+- primary screen media
+- optional webcam media
+- optional system audio and microphone audio
+- cursor, click, and keyboard telemetry
 
-The export path decides:
+The preview/export path decides presentation:
 
 - layout
+- zoom
 - cursor behavior
 - click behavior
-- zoom behavior
-- webcam mode
-- audio shaping
-- output size and framing
+- webcam framing
+- audio shaping and timing
+- output dimensions and crop
 
-### 3. Preview and export share the same mental model
+### 3. Preview and export share one mental model
 
 Preview and export both:
 
-- load the same session contracts
-- map edited time to source time
-- resolve the same authored metadata
-- render through the same compositing model
+- load through the same session contracts
+- compile the same timeline state
+- map edited time back to source time through the same logic
+- resolve the same authored documents and settings
+- composite through the same render model
 
-This is the main reason post-V1 features were added without creating a separate preview-only implementation.
+This is why the repository could add preview audio, segmented pause/resume support, and export concurrency without inventing separate truth models.
 
-### 4. New editing features are added as small documents
+### 4. New capabilities are usually additive documents, not migrations
 
-Rather than mutating recorded media, the repository adds narrow persisted documents for new authored behavior. Post-V1 examples include:
+The repository favors small additive JSON contracts over destructive session migrations. Examples now include:
 
-- manual zoom
-- webcam layout ranges
-- cursor-hidden ranges
-- segment volume ranges
+- `initial_export_settings.json`
+- `recording_lifecycle.json`
+- `recording_runtime.json`
+- `session_capabilities.json`
+- `media_sources.json`
 
-That keeps features composable and reduces migration risk for older sessions.
+Older sessions remain readable even when those files do not exist.
+
+### 5. Concurrency follows explicit ownership
+
+The export-engine-v2 work did not start by “just adding threads.” It first made decode/composite/encode ownership explicit, then layered concurrent worker execution on top of that stage model.
 
 ## Top-Level System Model
 
@@ -83,31 +89,32 @@ That keeps features composable and reduces migration risk for older sessions.
 flowchart TD
     UI["WinUI Shell<br/>ScreenStudio.App"] --> MW["MainWindow"]
     UI --> EW["ExportWindow"]
-
-    MW --> RS["RecordingSession"]
-    MW --> LIB["SessionLibraryDiscoveryService"]
-    MW --> HOTKEY["GlobalHotkeyService"]
     MW --> TRAY["SystemTrayController"]
+    MW --> PAL["CommandPaletteDialog"]
+    MW --> LIB["SessionLibraryDiscoveryService"]
+    MW --> RS["RecordingSession"]
+    MW --> PICK["RegionPickerWindow"]
 
     RS --> SC["ScreenCaptureEngine"]
     RS --> WC["WebcamCapture"]
-    RS --> AUDIO["SystemAudioCapture / MicrophoneCapture"]
-    RS --> INPUT["CursorTracker / ClickTracker / KeyboardTracker"]
-    RS --> WRITER["Session artifact writers"]
+    RS --> AUDIO["System / Mic Audio Capture"]
+    RS --> INPUT["Cursor / Click / Keyboard Tracking"]
+    RS --> WRITER["SessionOutputWriter + Session artifacts"]
 
     WRITER --> SESSION["Session Folder"]
 
-    SESSION --> LOADER["SessionLoader"]
-    LOADER --> PREVIEW["PreviewFrameRenderer / PreviewPlaybackSession"]
-    LOADER --> EXPORT["ExportPipeline"]
+    SESSION --> LOAD["SessionLoader"]
+    LOAD --> PREVIEW["PreviewFrameRenderer + PreviewPlaybackSession"]
+    LOAD --> EXPORT["ExportPipeline"]
 
+    PREVIEW --> AUDIOPREV["PreviewAudioMixCache + PreviewAudioSession"]
     PREVIEW --> EDITS["Timeline + authored documents"]
     EXPORT --> EDITS
-
-    EDITS --> RESOLVE["Layout / presentation / audio resolvers"]
+    EXPORT --> AUDIOPLAN["AudioExportPlanBuilder"]
+    EDITS --> RESOLVE["Resolvers + render settings"]
     RESOLVE --> COMP["FrameCompositor"]
-    EXPORT --> AUDIOPLAN["AudioExportPlanBuilder / AudioEditGraphBuilder"]
-    COMP --> OUT["MP4 / GIF output"]
+    EXPORT --> STAGES["Decode / Composite / Encode stages"]
+    STAGES --> OUT["MP4 / GIF output"]
     AUDIOPLAN --> OUT
 ```
 
@@ -118,7 +125,8 @@ src/
   ScreenStudio.App/
     MainWindow.xaml(.cs)
     ExportWindow.xaml(.cs)
-    Hotkeys/
+    RegionPickerWindow.xaml(.cs)
+    CommandPalette/
     Interop/
     Shell/
 
@@ -144,572 +152,428 @@ tests/
 
 ## `MainWindow`
 
-`MainWindow` is the recording-side shell and now owns more than just target selection.
+`MainWindow` is the recording-side shell and session-entry surface.
 
 Its current responsibilities include:
 
 - capture-target selection
-- pre-record project settings state
-- bounded recording-region authoring
-- session-library browsing and session re-entry
-- global start/stop/show command routing
+- pre-record project settings
+- region-pick launch and handoff
+- session-library browsing and reopen flows
+- import existing video
+- export/import package entry points
+- global recording command routing
 - tray integration and close-to-tray behavior
-- truthful status text and recording-state messaging
-- launch into export for the active or selected openable session
+- command-palette actions for shell/session/recording flows
 
-### Key post-V1 shell additions
+Important files:
 
-#### Pre-record defaults
+- [MainWindow.xaml.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.App\MainWindow.xaml.cs)
+- [MainWindow.xaml](C:\Coding\screenstudio-windows\src\ScreenStudio.App\MainWindow.xaml)
 
-Before recording starts, the shell keeps an in-memory pre-record state backed by:
+### MainWindow design constraints
 
-- `PreRecordingProjectSettingsStore`
-- `SessionProjectSettingsDocument`
+- tray actions, hotkeys, buttons, and command palette reuse the same guarded recording/open/export flows
+- the shell does not maintain a second recording subsystem
+- session library truthfulness is derived from loader/discovery/session-state rules, not optimistic UI assumptions
 
-At actual recording start, those defaults are snapshotted into the session as `initial_export_settings.json`.
+## `RegionPickerWindow`
 
-#### Session library
+The region picker is a bounded pre-record UX seam rather than a separate capture engine.
 
-The shell now uses:
+Important files:
 
-- `SessionStoragePaths`
-- `SessionLibraryDiscoveryService`
-- `SessionLibraryThumbnailProvider`
-- `SessionLibraryUiStateStore`
+- [RegionPickerWindow.xaml](C:\Coding\screenstudio-windows\src\ScreenStudio.App\RegionPickerWindow.xaml)
+- [RegionPickerWindow.xaml.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.App\RegionPickerWindow.xaml.cs)
+- [DisplayMonitorCatalog.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.App\DisplayMonitorCatalog.cs)
 
-to browse the existing session root, remember selection, validate whether a session can be reopened, and expose `Open`, `Reveal`, `Reuse Settings`, `Refresh`, and interrupted-session discard actions.
+Current behavior:
 
-#### Recording region workflow
+- MainWindow is temporarily excluded from capture
+- the app captures a frozen desktop snapshot
+- the picker renders that snapshot with a dim overlay
+- the selected region is persisted as capture intent and later consumed by the capture engine
 
-Partial-screen recording is implemented as a bounded workflow:
-
-- full selected display is still recorded through the existing WGC path
-- the selected region is persisted as a recording-region contract
-- export opens with crop pre-seeded from that region
-- the full recording remains the source of truth
-
-#### Global hotkeys and tray
-
-Phase 10D and 10E added:
-
-- global hotkeys for start, stop, and show
-- truthfulness rules for when a hotkey should actually be advertised
-- a Windows-native system tray entry point
-- close-to-tray instead of full shutdown on ordinary close
-
-The shell does not introduce a second recording command system. Tray actions and hotkeys route through the same guarded recording commands already used by the main UI.
+This avoids trying to build a transparent always-live recording overlay while still giving the user a direct on-screen region workflow.
 
 ## `ExportWindow`
 
-`ExportWindow` is the authoring surface for post-record editing and export.
+`ExportWindow` is the post-record authoring surface.
 
 Its current responsibilities include:
 
 - session bootstrap from `SessionLoader`
-- still preview and playback preview coordination
-- export settings mutation
-- timeline edit authoring
+- preview playback and seeking
+- preview audio and waveform display
+- export-settings mutation
+- timeline editing
 - manual zoom authoring
 - webcam layout authoring
 - cursor visibility authoring
-- segment volume authoring
-- typing-suggestion review and apply flow
-- export preset save/load/import/export
-- copy-current-frame from the visible preview path
-- final export orchestration
+- segment-volume authoring
+- typing-burst suggestion review
+- reusable preset flows
+- copy-current-frame
+- export orchestration and status display
+- command-palette actions for preview/export workflows
 
-The export window uses the existing core model rather than introducing isolated UI-only subsystems for post-V1 features.
+Important files:
+
+- [ExportWindow.xaml.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.App\ExportWindow.xaml.cs)
+- [ExportWindow.xaml](C:\Coding\screenstudio-windows\src\ScreenStudio.App\ExportWindow.xaml)
+
+## Session Model
+
+## Legacy and additive session artifacts
+
+The repository still supports legacy sessions centered on fixed file names such as:
+
+- `screen.mp4`
+- `webcam.mp4`
+- `system_audio.wav`
+- `mic_audio.wav`
+
+Newer capabilities are expressed through additive documents:
+
+- `initial_export_settings.json`
+- `recording_lifecycle.json`
+- `recording_runtime.json`
+- `session_capabilities.json`
+- `media_sources.json`
+
+Supporting files:
+
+- [SessionProjectSettingsDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionProjectSettingsDocument.cs)
+- [RecordingRuntimeDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\RecordingRuntimeDocument.cs)
+- [SessionCapabilitiesDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionCapabilitiesDocument.cs)
+- [SessionMediaSourcesDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionMediaSourcesDocument.cs)
+
+### Compatibility rules
+
+- older sessions still open without migration
+- missing newer files degrade capability only
+- corrupt newer runtime metadata should not destroy older-session readability
+- imported sessions and packaged sessions are normalized back into the same folder-backed session model
 
 ## Recording Architecture
 
 ## `RecordingSession`
 
-`RecordingSession` remains the main recording orchestrator. It coordinates:
+`RecordingSession` remains the main recording orchestrator.
+
+Important file:
+
+- [RecordingSession.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\RecordingSession.cs)
+
+It coordinates:
 
 - session-folder creation
-- screen capture
-- optional webcam capture
-- system audio and mic capture
+- capture-engine lifetime
+- optional webcam lifetime
+- audio capture lifetime
 - input telemetry capture
 - encode finalization
-- session artifact persistence
+- runtime/media artifact persistence
 
-### Recording lifecycle
+### Runtime evolution through V3
 
-At runtime it moves through:
+The current recording architecture now supports four meaningful shapes without splitting into different products:
 
-1. initialization
-2. preview-ready state
-3. recording start
-4. active recording
-5. finalization
-6. clean shutdown
+1. legacy single-span continuous sessions
+2. imported-video sessions
+3. true region-bounded sessions
+4. segmented pause/resume sessions
 
-### New session-owned artifacts written at record time
+This is enabled by:
 
-Post-V1 recording now persists more than the original V1 artifact set:
+- [RecordingCaptureIntentContract.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\RecordingCaptureIntentContract.cs)
+- [RecordingRuntimeDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\RecordingRuntimeDocument.cs)
+- [SessionMediaSourcesDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionMediaSourcesDocument.cs)
 
-- `initial_export_settings.json`
-- optional recording-region contract inside the session settings document
-- `recording_lifecycle.json` during `Starting`, `Recording`, and `Finalizing`
-- `keyboard_events.json` with keyboard telemetry capture metadata
+### Recording lifecycle and truthfulness
 
-The lifecycle marker is deleted on clean completion and retained only to classify interrupted sessions after crashes or abnormal shutdown.
+The runtime now persists:
 
-## Screen capture
+- session-owned export defaults at start
+- lifecycle marker truth during start/record/finalize
+- runtime-v2 logical span truth
+- incremental media/capability/runtime state while recording
+
+That allows the session library to distinguish:
+
+- cleanly finalized sessions
+- incomplete or interrupted sessions
+- newer segmented sessions that are missing required artifacts
+
+## Capture Architecture
 
 ## `ScreenCaptureEngine`
 
-The screen recorder remains based on:
+Important file:
 
-- Windows Graphics Capture
-- D3D11/DXGI interop
-- frame-rate gating
-- preview delivery plus encoded output
+- [ScreenCaptureEngine.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Capture\ScreenCaptureEngine.cs)
 
-The screen path still intentionally disables baked cursor capture so cursor behavior can be reconstructed later.
+Key characteristics:
 
-## Webcam capture
+- Windows Graphics Capture over D3D11
+- reusable staging textures and preview callback path
+- source frame-rate gating and gap-fill behavior
+- cursor is not captured from pixels; it is reconstructed from telemetry
+- region recording is applied inside the existing engine path rather than through a second capture subsystem
 
 ## `WebcamCapture`
 
-The webcam is still recorded as its own media stream rather than composited during capture. This design is what enabled later export-time webcam layout modes and authored webcam ranges without changing the recording model.
+Important file:
 
-## Input telemetry
+- [WebcamCapture.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Capture\WebcamCapture.cs)
 
-The input pipeline records:
+The webcam path remains parallel to, but separate from, primary screen capture:
 
-- cursor telemetry
-- click telemetry
-- keyboard telemetry
+- optional independent media role
+- recorded as its own stream
+- later resolved by layout and compositor logic instead of being baked into primary media
 
-The keyboard telemetry layer now also supports typing-burst suggestion generation for post-record editing assistance.
-
-## Audio capture
-
-The recording path persists source audio as independent tracks:
-
-- `system_audio.wav`
-- `mic_audio.wav`
-
-Post-V1 audio work happens at export time rather than by rewriting these sources.
-
-## Session Artifact Model
-
-The session folder is a structured replay package, not just loose files.
-
-### Core source artifacts
-
-| Artifact | Purpose |
-| --- | --- |
-| `screen.mp4` | primary screen recording |
-| `webcam.mp4` | optional webcam recording |
-| `system_audio.wav` | optional system audio |
-| `mic_audio.wav` | optional microphone audio |
-| `session_metadata.json` | capture dimensions, timing, offsets, and media flags |
-
-### Input telemetry artifacts
-
-| Artifact | Purpose |
-| --- | --- |
-| `cursor_events.json` | cursor samples |
-| `click_events.json` | click events |
-| `keyboard_events.json` | keyboard telemetry for HUD and typing suggestions |
-
-### Authored metadata artifacts
-
-| Artifact | Purpose |
-| --- | --- |
-| `timeline_edits.json` | timeline speed-edit document |
-| `manual_zoom_events.json` | edited-time manual zoom events |
-| `webcam_layout_events.json` | edited-time webcam layout ranges |
-| `cursor_hidden_ranges.json` | edited-time cursor visibility ranges |
-| `segment_volume_ranges.json` | edited-time source-audio gain ranges |
-
-### Session bootstrap and recovery artifacts
-
-| Artifact | Purpose |
-| --- | --- |
-| `initial_export_settings.json` | recording-start snapshot of export/project defaults |
-| `recording_lifecycle.json` | transient recovery marker for interrupted recordings |
-
-Not every session contains every file, but the loader knows how to default missing optional documents.
-
-## Session Loading Architecture
+## Session Loading And Compatibility
 
 ## `SessionLoader`
 
-`SessionLoader` is the single typed entry point from a persisted session folder into preview/export runtime.
+Important file:
 
-It now loads:
+- [SessionLoader.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\SessionLoader.cs)
 
-- recorded media
-- audio presence and offsets
-- cursor/click/keyboard telemetry
-- timeline edits
-- manual zoom
-- webcam layout
-- cursor visibility
-- segment volume
-- session-owned initial export settings
-- recording region contract
+Loader responsibilities now include:
 
-This keeps preview, export, and reuse-settings behavior aligned on one canonical session-read path.
+- loading legacy sessions
+- loading imported sessions
+- loading newer runtime-v2 and segmented sessions
+- synthesizing media topology when additive manifests are absent
+- rejecting unsupported segmented shapes truthfully when required
+- keeping degraded or older sessions openable where safe
 
-## Editing and Authored Metadata Architecture
+## `SessionMediaSourceResolver`
 
-## Timeline editing
+Important file:
 
-The core time model remains:
+- [SessionMediaSourceResolver.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionMediaSourceResolver.cs)
 
-- `TimelineEditDocument`
-- `TimelineValidator`
-- `CompiledTimeline`
-- `TimelineMapper`
+This resolver is the compatibility seam between:
 
-The system maps edited time back to source time instead of destructively trimming media. All later authored layers are evaluated against this edited-time model.
+- legacy fixed artifact names
+- additive media topology
+- imported primary media
+- segmented media spans
 
-## Manual zoom
+It lets downstream preview/export paths consume one resolved model instead of branching everywhere on session format.
 
-Manual zoom authoring was added as its own edited-time document and preview/export resolver path, replacing the earlier purely click-driven zoom assumptions for bounded authoring scenarios.
+## `SessionLibraryDiscoveryService`
 
-## Webcam layout
+Important file:
 
-Webcam layout is modeled through:
+- [SessionLibraryDiscoveryService.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionLibraryDiscoveryService.cs)
 
-- `WebcamLayoutEvent`
-- `WebcamLayoutDocument`
-- `WebcamLayoutValidator`
-- `WebcamLayoutTimelineResolver`
-- `WebcamLayoutEditOperations`
+Its role is not just listing folders. It classifies session truth:
 
-The authored model is range-based, not point-in-time only. Each event range can drive:
+- openable
+- incomplete
+- interrupted
+- unsupported newer shape
 
-- `PictureInPicture`
-- `Hidden`
-- `FullScreen`
+This classification became more important after runtime-v2, region capture, and pause/resume introduced richer session shapes.
 
-outside the authored range, behavior falls back to default PiP when webcam output is otherwise enabled.
+## Editing And Authored Documents
 
-## Cursor visibility
+The repository continues to treat authored behavior as small documents layered onto stable media.
 
-Cursor visibility is modeled through:
+Important files:
 
-- `CursorVisibilityRange`
-- `CursorVisibilityDocument`
-- `CursorVisibilityValidator`
-- `CursorVisibilityEditOperations`
-- `CursorVisibilityTimelineResolver`
+- [TimelineEditDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Editing\TimelineEditDocument.cs)
+- [CompiledTimeline.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Editing\CompiledTimeline.cs)
+- [ManualZoomDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Editing\ManualZoomDocument.cs)
+- [WebcamLayoutDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Editing\WebcamLayoutDocument.cs)
+- [CursorVisibilityDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Editing\CursorVisibilityDocument.cs)
+- [SegmentVolumeDocument.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Editing\SegmentVolumeDocument.cs)
 
-This keeps cursor-hidden authoring independent from cursor smoothing, cursor scale, and click-style presentation settings.
+The compiled timeline remains the central time model for:
 
-## Segment volume
-
-Per-segment source-audio gain is modeled through:
-
-- `SegmentVolumeRange`
-- `SegmentVolumeDocument`
-- `SegmentVolumeValidator`
-- `SegmentVolumeEditOperations`
-
-These ranges affect recorded source audio only. Background music and click sounds remain separate export-only layers.
-
-## Typing suggestions
-
-Typing-burst review is intentionally lighter-weight than the persisted authoring documents above.
-
-The system uses:
-
-- `TypingBurstSuggestionEngine`
-- `TypingBurstSuggestionReviewOperations`
-
-to compute suggestions from keyboard telemetry and click-aware filtering, then allows the export window to:
-
-- jump to a suggestion
-- apply it as an ordinary timeline edit
-- dismiss it in memory
-
-Accepted suggestions become normal timeline edits through the existing edit path rather than a second persistent subsystem.
+- preview frame selection
+- export frame selection
+- source-time mapping
+- segmented audio placement
+- preview-audio waveform projection
 
 ## Preview Architecture
 
-## `PreviewFrameRenderer`
+## Visual preview
 
-`PreviewFrameRenderer` is the shared still-preview renderer. At a high level it:
+Important files:
 
-1. loads session-backed data
-2. compiles the edited timeline
-3. maps edited preview time to source time
-4. resolves output layout and presentation state
-5. decodes screen and optional webcam source frames
-6. composites the final preview frame
+- [PreviewFrameRenderer.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\PreviewFrameRenderer.cs)
+- [PreviewPlaybackSession.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\PreviewPlaybackSession.cs)
 
-### Shared preview inputs
+The visual preview path:
 
-The still preview now evaluates the same major authored layers as export:
+- loads the same session/media model as export
+- maps edited time back to source time
+- resolves zoom, layout, cursor, webcam, and overlays
+- composites through the same render model used by export
 
-- timeline edits
-- manual zoom
-- cursor presentation
-- click indicators
-- keyboard HUD
-- webcam layout
-- cursor visibility
-- output size/layout settings
-- background image settings
-- crop bootstrap from recording region
+## Preview audio and waveforms
 
-## `PreviewPlaybackSession`
+Important files:
 
-Playback preview is a distinct coordination layer over the same session/render model. It exists so the export editor can exercise timing-sensitive behavior without inventing a second representation of the session.
+- [PreviewAudioMixCache.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\PreviewAudioMixCache.cs)
+- [PreviewAudioSession.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\PreviewAudioSession.cs)
+- [WaveformEnvelopeCache.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\WaveformEnvelopeCache.cs)
+- [WaveformProjectionBuilder.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\WaveformProjectionBuilder.cs)
 
-## Render Planning and Layout
+This path deliberately reuses export-side audio truth:
 
-Render planning resolves geometry before the compositor draws pixels.
+- preview audio is built from the same audio-planning seam used by export
+- edited-time waveform projection respects authored timing and volume changes
+- failures degrade by disabling audio/waveform capability rather than blocking session open
 
-### Main planning types
+## Compositing And Presentation Resolution
 
-- `ExportRenderPlan`
-- `OutputLayoutResolver`
-- platform-preset resolution
+Important files:
 
-### Current layout responsibilities
+- [FrameCompositor.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Compositing\FrameCompositor.cs)
+- [CursorPresentationResolver.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\PostProcessing\CursorPresentationResolver.cs)
+- [CursorVisibilityTimelineResolver.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\PostProcessing\CursorVisibilityTimelineResolver.cs)
+- [WebcamRenderer.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Compositing\WebcamRenderer.cs)
+- [ExportSettings.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Models\ExportSettings.cs)
 
-The layout layer resolves:
+Current responsibilities include:
 
-- output canvas size
-- platform-preset defaults
-- custom width/height output size
-- crop and framing geometry
-- screen rect
-- safe areas for overlays such as webcam and keyboard HUD
+- mapping destination layout
+- rendering region/full-display/imported sessions consistently
+- cursor smoothing, hiding, and re-entry fade
+- webcam PiP/Hidden/FullScreen layout and framing refinement
+- platform presets, crop, output size, background, and motion settings
 
-Post-V1 output sizing work extends the existing layout system rather than bypassing it.
+## Imported Media And Packaging
 
-## Compositing and Presentation Architecture
+## Imported-video sessions
 
-## `FrameCompositor`
+Important file:
 
-`FrameCompositor` is the final frame assembly point.
+- [SessionVideoImportService.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionVideoImportService.cs)
 
-Post-V1 it now additionally handles:
+Imported media is normalized into a normal session folder:
 
-- background image loading and caching
-- custom cursor image loading and caching
-- richer click indicator variants
-- webcam layout modes beyond fixed PiP assumptions
+- imported file copied under `media\primary.<ext>`
+- metadata and capability files authored
+- missing telemetry stays absent
+- preview/export/session-library flows remain the same as recorded sessions
 
-### Current conceptual layer order
+## Portable packaging
 
-The compositor still follows a layered draw order:
+Important files:
 
-1. background
-2. zoom-space screen transform when active
-3. framed/clipped screen content
-4. source-space mask and focus effects
-5. cursor and click presentation
-6. canvas-space overlays such as webcam and keyboard HUD
+- [SessionPackageManifest.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionPackageManifest.cs)
+- [SessionPackageValidator.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionPackageValidator.cs)
+- [SessionPackageExportService.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionPackageExportService.cs)
+- [SessionPackageImportService.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Session\SessionPackageImportService.cs)
 
-### Important presentation consequences
+Packaging preserves the same architecture:
 
-- the screen is the zooming plane
-- webcam and keyboard HUD remain canvas-space overlays
-- cursor presentation is reconstructed from telemetry and authoring state
-- cursor visibility and click style are render-time decisions
-- background framing and output layout are resolved before compositing
+- sessions are exported as `.sspkg`
+- imported packages are validated, extracted, and restored into ordinary session folders
+- there is no package-only session execution path
 
-## Cursor presentation
+## Export Engine V2
 
-Cursor presentation is now influenced by:
+## Why it changed
 
-- cursor telemetry
-- smoothing enabled or disabled
-- cursor scale
-- custom cursor image and hotspot
-- cursor-hidden edited ranges
+Before Phase 14, export behaved mainly like one orchestrated serial loop with coarse progress.
 
-This keeps cursor rendering flexible without changing the capture format.
+Phase 14 made two changes:
 
-## Webcam presentation
+1. explicit staged ownership
+2. concurrent worker execution over those stages
 
-The webcam renderer and compositor now support:
+## Stage model
 
-- `PictureInPicture`
-- `Hidden`
-- `FullScreen`
+Important files:
 
-`FullScreen` renders into the resolved screen rect with aspect-fill crop. `Hidden` skips webcam drawing entirely.
+- [ExportPipeline.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\ExportPipeline.cs)
+- [ExportPipelineStageModel.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\ExportPipelineStageModel.cs)
+- [ExportOwnedBuffer.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\ExportOwnedBuffer.cs)
 
-## Audio Export Architecture
+The export path is now modeled as:
 
-Post-V1 audio export is no longer just a simple mux step.
-
-### Main audio components
-
-- `AudioExportPlan`
-- `AudioExportPlanBuilder`
-- `AudioEditGraphBuilder`
-
-### Inputs considered by the audio pipeline
-
-- recorded system audio
-- recorded mic audio
-- edited timeline mapping
-- per-segment source-audio gain ranges
-- looping background music
-- one-shot click-sound layers
-
-### Audio design principle
-
-Recorded source tracks remain the source of truth. Export-only audio additions such as background music and click sounds are layered during export planning rather than being written back into the session.
-
-## Export Pipeline Architecture
-
-## `ExportPipeline`
-
-`ExportPipeline` is the end-to-end offline renderer and packager.
-
-At a high level it:
-
-1. loads the session through `SessionLoader`
-2. compiles the edited timeline
-3. resolves the render plan and output layout
-4. iterates edited-time frames
-5. maps each output timestamp to source time
-6. decodes required source media
-7. renders through `FrameCompositor`
-8. builds the final audio plan
-9. packages MP4 or GIF output
-
-### Post-V1 export changes carried by the same pipeline
-
-The pipeline now handles:
-
-- hardware encoder capability-aware export decisions
-- hardware-accelerated integration when available
-- image backgrounds
-- richer cursor and click presentation
-- webcam layout modes
-- cursor-hidden ranges
-- segment-volume ranges
-- background music and click sounds
-- custom output size
-
-GIF behavior remains separate from audio-bearing MP4 behavior, and export-only audio layers stay within the MP4 path.
-
-## Presets and Settings Architecture
-
-## `ExportSettings`
-
-`ExportSettings` has grown into the main cross-preview/export settings contract. Beyond earlier V1 controls, it now carries post-V1 fields for:
-
-- background image and fit mode
-- cursor smoothing
-- cursor scale
-- click indicator style
-- custom cursor image and hotspot
-- webcam reactive and PiP settings
-- background music
-- click sounds
-- output width and height
-
-## Reusable export presets
-
-`ExportPresetStore` persists reusable export states. Phase 10C extended this system with:
-
-- import preview and validation
-- duplicate-name resolution
-- overwrite confirmation on file export
-- normalization of imported settings where unsupported fields need safe defaults
-
-## Pre-record defaults
-
-`PreRecordingProjectSettingsStore` is separate from reusable export presets. It stores the shell-side defaults used before a new recording starts, and those defaults are snapshotted into each session through `initial_export_settings.json`.
-
-## Session Library, Recovery, and Workflow Re-entry
-
-The shell-side session library is now a meaningful subsystem.
-
-### Discovery and classification
-
-`SessionLibraryDiscoveryService` classifies sessions based on actual artifact health, including:
-
-- openable sessions
-- incomplete sessions
-- corrupt sessions
-- interrupted sessions
-
-This is backed by:
-
-- validation of required artifacts
-- lifecycle-marker inspection
-- openable-session gating for export re-entry
-
-### Reuse and recovery
-
-The library also supports:
-
-- reusing prior session settings
-- thumbnail-backed browsing
-- selection persistence
-- discard of interrupted sessions that cannot be reopened safely
-
-This work was intentionally kept file-based and compatible with the existing session-root model rather than adding a database-backed project system.
-
-## Runtime Productivity Features
-
-The current shell also includes lightweight productivity features built on the existing architecture:
-
-- truthful hotkey advertisement
-- global quick-access recording commands
-- system tray menu with truthful primary action
-- copy-current-frame from the live export preview surface
-- bounded custom output sizing for one-off exports
-
-These features reuse existing command seams and render paths rather than inventing parallel ones.
-
-## Validation Snapshot
-
-The latest repository context records the following verified baseline for the implemented 11E state:
-
-```powershell
-dotnet build src\ScreenStudio.Core\ScreenStudio.Core.csproj -c Debug --nologo
-.\build-app.ps1
-dotnet test tests\ScreenStudio.Core.Tests\ScreenStudio.Core.Tests.csproj -v minimal
+```text
+decode -> composite -> encode -> finalize
 ```
 
-Recorded results:
+Ownership is explicit at each boundary so buffers, packets, cancellation, and teardown semantics are clear.
 
-- core build passing
-- app build passing
-- `305` passing tests on `net9.0-windows10.0.19041.0`
-- `305` passing tests on `net10.0-windows10.0.19041.0`
+## Logical frame length safety
 
-## Key Mental Model for Future Changes
+Important files:
 
-The most useful way to reason about this codebase now is:
+- [FrameData.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Capture\FrameData.cs)
+- [FFmpegEncoder.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Encoding\FFmpegEncoder.cs)
+- [RawFrameEncoder.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Encoding\RawFrameEncoder.cs)
 
-- `MainWindow` owns recording-entry workflow, shell affordances, and session re-entry
-- `RecordingSession` owns capture orchestration and session artifact creation
-- the session folder is replayable truth
-- `SessionLoader` turns that truth into typed runtime data
-- edited-time documents add behavior without rewriting source media
-- `PreviewFrameRenderer` and `ExportPipeline` evaluate the same authored model
-- layout and presentation are resolved before drawing
-- `FrameCompositor` is the final pixel assembly point
-- audio export is timeline-aware and layered at export time
+`ByteCount` separates:
 
-If new work preserves those boundaries, it will fit the implemented system cleanly.
+- backing-array length
+- actual logical frame payload length
 
-## Final Summary
+This prevents oversized rented buffers from being written past their logical frame content.
 
-ScreenStudio Windows is no longer just a V1 recorder/exporter. It is now a layered desktop recording and reconstruction system with:
+## Concurrent worker model
 
-- session-owned workflow bootstrap
-- richer non-destructive authored metadata
-- shared preview/export rendering
-- expanded compositor and audio planning
-- validated session-library re-entry and recovery
-- shell productivity features such as hotkeys and tray access
+Phase 14B extends the stage model into:
 
-All of that still sits on the same central architectural decision: capture source truth once, then rebuild presentation later.
+- concurrent decode worker
+- concurrent composite worker
+- concurrent encode worker
+- bounded capacity-2 handoff queues
+- explicit disposal of unread packets during cancellation/teardown
+
+The design goal was to improve throughput and responsiveness without introducing a second export subsystem.
+
+## Progress reporting and fallback
+
+Important file:
+
+- [ExportPipelineProgressTracker.cs](C:\Coding\screenstudio-windows\src\ScreenStudio.Core\Export\ExportPipelineProgressTracker.cs)
+
+Current progress semantics track:
+
+- active stage
+- current attempt
+- stage-completion progress
+- retry/fallback state
+
+Hardware fallback behavior remains intentionally conservative:
+
+- on hardware failure, temp video is deleted
+- export retries from frame `0`
+- software H.264 becomes the full-attempt retry path
+
+This behavior did not split into a separate “fast path” and “safe path.” It remains one export subsystem with bounded retry semantics.
+
+## Key Architectural Outcomes After Phase 14B
+
+By the end of the current baseline:
+
+- one session model now spans legacy, imported, packaged, region-bounded, and segmented pause/resume sessions
+- preview and export share both visual and audio truth
+- the recording runtime is explicit enough to represent interrupted, finalized, and multi-span sessions truthfully
+- region recording and pause/resume landed without parallel recording subsystems
+- export concurrency landed without a parallel exporter
+
+## Verification Snapshot
+
+Latest reported repository-wide validation for the current baseline:
+
+- `dotnet build src\ScreenStudio.Core\ScreenStudio.Core.csproj -c Debug --nologo`
+- `dotnet test tests\ScreenStudio.Core.Tests\ScreenStudio.Core.Tests.csproj -v minimal`
+- `.\build-app.ps1`
+
+Latest reported test totals:
+
+- `363` passing tests on `net9.0-windows10.0.19041.0`
+- `363` passing tests on `net10.0-windows10.0.19041.0`

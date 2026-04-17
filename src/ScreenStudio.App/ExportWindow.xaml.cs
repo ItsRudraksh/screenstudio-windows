@@ -1863,7 +1863,19 @@ public sealed partial class ExportWindow : Window
                 DispatcherQueue.TryEnqueue(() =>
                 {
                     activeEncoderLabel = update.ActiveEncoderLabel;
-                    currentStatusMessage = update.Message;
+                    string stagePrefix = update.Stage switch
+                    {
+                        ExportPipelineStage.Decode => "Decode",
+                        ExportPipelineStage.Composite => "Composite",
+                        ExportPipelineStage.Encode => "Encode",
+                        ExportPipelineStage.Finalize => "Finalize",
+                        ExportPipelineStage.Completed => "Completed",
+                        _ => "Setup",
+                    };
+                    string attemptSuffix = update.AttemptIndex > 1
+                        ? $" Attempt {update.AttemptIndex}."
+                        : string.Empty;
+                    currentStatusMessage = $"{stagePrefix}: {update.Message}{attemptSuffix}";
                     ExportStatusText.Text = $"{currentStatusMessage} {ExportProgress.Value * 100:F0}%";
                 });
             });

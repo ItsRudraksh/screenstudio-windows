@@ -135,7 +135,7 @@ public sealed class FFmpegEncoder : IVideoEncoder
     public void WriteFrame(FrameData frame)
     {
         // frame.Pixels is row-contiguous BGRA — write directly to stdin
-        _stdin!.Write(frame.Pixels, 0, frame.Pixels.Length);
+        _stdin!.Write(frame.Pixels, 0, frame.ByteCount);
     }
 
     public void FinalizeFile()

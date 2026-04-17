@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using ScreenStudio.Core.Capture;
 using ScreenStudio.Core.Compositing;
@@ -122,6 +123,8 @@ public sealed class ExportPipeline
         int fps = renderPlan.RenderFps;
         int expectedFrames = (int)Math.Ceiling(timelineMapper.EditedDurationMs / 1000.0 * fps);
         if (expectedFrames <= 0) expectedFrames = 1;
+        var progressTracker = new ExportPipelineProgressTracker(expectedFrames, progress, statusProgress);
+        progressTracker.ReportSetupStarted("Preparing export.");
 
         // 6. Intermediate composited-video path (no audio)
         string tempVideoPath = Path.Combine(sessionDir, "_composited_temp.mp4");
@@ -129,7 +132,7 @@ public sealed class ExportPipeline
         var encodingOutcome = await ExecuteEncodeWithFallbackAsync(
             encoderPlan,
             tempVideoPath,
-            statusProgress,
+            progressTracker,
             (encoderSettings, attemptOutputPath, attemptCt) => EncodeVideoAttemptAsync(
                 session,
                 settings,
@@ -142,15 +145,13 @@ public sealed class ExportPipeline
                 expectedFrames,
                 attemptOutputPath,
                 encoderSettings,
-                progress,
+                progressTracker,
                 attemptCt),
             ct);
 
         ct.ThrowIfCancellationRequested();
-        progress?.Report(0.88);
-        statusProgress?.Report(new(
-            $"Finalizing export with {encodingOutcome.EncoderSettings.StatusLabel}.",
-            encodingOutcome.EncoderSettings.StatusLabel));
+        progressTracker.ReportFinalizeStarted(
+            $"Finalizing export with {encodingOutcome.EncoderSettings.StatusLabel}.");
 
         // 9. Mux audio + composited video → final output
         if (renderPlan.IsGif)
@@ -162,12 +163,13 @@ public sealed class ExportPipeline
             await MuxAudioVideoAsync(tempVideoPath, session, outputPath, compiledTimeline, settings, statusProgress, ct);
         }
 
-        progress?.Report(0.98);
+        progressTracker.ReportFinalizeProgress(0.9);
 
         // 10. Cleanup temp file
         try { File.Delete(tempVideoPath); } catch { /* non-fatal */ }
 
-        progress?.Report(1.0);
+        progressTracker.ReportCompleted(
+            $"Exported with {encodingOutcome.EncoderSettings.StatusLabel}.");
     }
 
     internal static FFmpegVideoEncoderSettings CreateEncoderSettings(ExportEncoderPlan encoderPlan)
@@ -182,19 +184,22 @@ public sealed class ExportPipeline
     internal async Task<ExportEncodingAttemptOutcome> ExecuteEncodeWithFallbackAsync(
         ExportEncoderPlan encoderPlan,
         string tempVideoPath,
-        IProgress<ExportStatusUpdate>? statusProgress,
+        ExportPipelineProgressTracker progressTracker,
         Func<FFmpegVideoEncoderSettings, string, CancellationToken, Task> encodeAttempt,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(encoderPlan);
         ArgumentNullException.ThrowIfNull(tempVideoPath);
+        ArgumentNullException.ThrowIfNull(progressTracker);
         ArgumentNullException.ThrowIfNull(encodeAttempt);
 
         var selectedEncoderSettings = CreateEncoderSettings(encoderPlan);
         TryDeleteFile(tempVideoPath);
-        statusProgress?.Report(new(
-            $"Exporting with {selectedEncoderSettings.StatusLabel}.",
-            selectedEncoderSettings.StatusLabel));
+        progressTracker.ReportAttemptStarted(
+            selectedEncoderSettings.StatusLabel,
+            attemptIndex: 1,
+            usedSoftwareFallback: false,
+            $"Exporting with {selectedEncoderSettings.StatusLabel}.");
 
         try
         {
@@ -213,9 +218,11 @@ public sealed class ExportPipeline
             TryDeleteFile(tempVideoPath);
 
             var softwareEncoderSettings = FFmpegVideoEncoderSettings.SoftwareX264;
-            statusProgress?.Report(new(
-                "Hardware encoder failed, retrying with software H.264 encoder.",
-                softwareEncoderSettings.StatusLabel));
+            progressTracker.ReportAttemptStarted(
+                softwareEncoderSettings.StatusLabel,
+                attemptIndex: 2,
+                usedSoftwareFallback: true,
+                "Hardware encoder failed, retrying with software H.264 encoder.");
 
             try
             {
@@ -236,7 +243,7 @@ public sealed class ExportPipeline
         }
     }
 
-    private Task EncodeVideoAttemptAsync(
+    private async Task EncodeVideoAttemptAsync(
         RecordingSessionData session,
         ExportSettings settings,
         ExportRenderPlan renderPlan,
@@ -248,33 +255,13 @@ public sealed class ExportPipeline
         int expectedFrames,
         string outputPath,
         FFmpegVideoEncoderSettings encoderSettings,
-        IProgress<double>? progress,
+        ExportPipelineProgressTracker progressTracker,
         CancellationToken ct)
     {
         var meta = session.Metadata;
-        var webcamLayoutResolver = new WebcamLayoutTimelineResolver(webcamLayout);
-        using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
         int canvasW = renderPlan.OutputWidth;
         int canvasH = renderPlan.OutputHeight;
-        byte[] outputBuffer = new byte[canvasW * canvasH * 4];
-
-        FFmpegFrameReader? reader = null;
-        SequentialFrameCursor? screenCursor = null;
-        SegmentedPrimaryVideoCursor? segmentedScreenCursor = null;
-        if (session.UsesSegmentedPrimaryVideo)
-        {
-            segmentedScreenCursor = new SegmentedPrimaryVideoCursor(session, meta.Width, meta.Height, fps);
-        }
-        else
-        {
-            reader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, fps);
-            screenCursor = new SequentialFrameCursor(reader, meta.Width * meta.Height * 4);
-            if (!screenCursor.HasFrame)
-                throw new InvalidOperationException("screen.mp4 did not yield any frames.");
-        }
-
-        using var encoder = _encoderFactory(encoderSettings);
-        encoder.Initialize(outputPath, canvasW, canvasH, fps, settings.OutputBitrateMbps * 1_000_000);
+        int canvasBufferLength = checked(canvasW * canvasH * 4);
 
         double actualVideoDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
         double stretchFactor = 1.0;
@@ -290,122 +277,285 @@ public sealed class ExportPipeline
             }
         }
 
-        bool hasWebcam = settings.WebcamPipEnabled
+        bool supportsContinuousWebcam = settings.WebcamPipEnabled
             && session.Capabilities.SupportsContinuousWebcamVideo
             && session.WebcamVideoPath != null
             && meta.WebcamCaptured;
-        bool hasSegmentedWebcam = settings.WebcamPipEnabled
+        bool supportsSegmentedWebcam = settings.WebcamPipEnabled
             && session.UsesSegmentedPrimaryVideo
             && meta.WebcamCaptured;
+        using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        CancellationToken pipelineCt = pipelineCts.Token;
+        var decodeQueue = new ExportPipelineStageQueue<DecodedFramePacket>(capacity: 2);
+        var compositeQueue = new ExportPipelineStageQueue<CompositedFramePacket>(capacity: 2);
 
-        FFmpegFrameReader? webcamReader = null;
-        SequentialFrameCursor? webcamCursor = null;
-        SegmentedWebcamCursor? segmentedWebcamCursor = null;
-        double webcamStartOffsetMs = 0;
-
-        if (hasWebcam)
+        Task decodeTask = Task.Run(async () =>
         {
-            int webcamW = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
-            int webcamH = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
-            int webcamFps = meta.WebcamFps > 0 ? meta.WebcamFps : 30;
+            FFmpegFrameReader? reader = null;
+            SequentialFrameCursor? screenCursor = null;
+            SegmentedPrimaryVideoCursor? segmentedScreenCursor = null;
+            FFmpegFrameReader? webcamReader = null;
+            SequentialFrameCursor? webcamCursor = null;
+            SegmentedWebcamCursor? segmentedWebcamCursor = null;
 
-            webcamStartOffsetMs = meta.WebcamStartOffsetTicks > 0 && meta.ClockFrequency > 0
-                ? meta.WebcamStartOffsetTicks / (meta.ClockFrequency / 1000.0)
-                : 0.0;
-
-            webcamReader = new FFmpegFrameReader(
-                session.WebcamVideoPath!,
-                webcamW,
-                webcamH,
-                webcamFps);
-            webcamCursor = new SequentialFrameCursor(webcamReader, webcamW * webcamH * 4);
-            if (!webcamCursor.HasFrame)
+            try
             {
-                hasWebcam = false;
-                webcamReader.Dispose();
-                webcamReader = null;
-                webcamCursor = null;
-            }
-            else
-            {
-                compositor.SetupWebcamRenderer(webcamW, webcamH);
-            }
-        }
-        else if (hasSegmentedWebcam)
-        {
-            int webcamW = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
-            int webcamH = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
-            int webcamFps = meta.WebcamFps > 0 ? meta.WebcamFps : 30;
-            segmentedWebcamCursor = new SegmentedWebcamCursor(session.Spans, webcamW, webcamH, webcamFps);
-            compositor.SetupWebcamRenderer(webcamW, webcamH);
-        }
-
-        try
-        {
-            for (int frameIndex = 0; frameIndex < expectedFrames; frameIndex++)
-            {
-                ct.ThrowIfCancellationRequested();
-
-                double editedMs = frameIndex * 1000.0 / fps;
-                double sourceSessionMs = timelineMapper.MapEditedToSource(editedMs);
-                ReadOnlySpan<byte> screenFrame;
-                if (segmentedScreenCursor is not null)
+                if (session.UsesSegmentedPrimaryVideo)
                 {
-                    screenFrame = segmentedScreenCursor.GetFrame(sourceSessionMs);
+                    segmentedScreenCursor = new SegmentedPrimaryVideoCursor(session, meta.Width, meta.Height, fps);
                 }
                 else
                 {
-                    double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
-                    screenCursor!.AdvanceTo(screenDecodeMs);
-                    screenFrame = screenCursor.CurrentFrame;
+                    reader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, fps);
+                    screenCursor = new SequentialFrameCursor(reader, meta.Width * meta.Height * 4);
+                    if (!screenCursor.HasFrame)
+                        throw new InvalidOperationException("screen.mp4 did not yield any frames.");
                 }
 
-                if (hasWebcam && webcamCursor != null)
-                    webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - webcamStartOffsetMs));
+                bool hasContinuousWebcam = supportsContinuousWebcam;
+                bool hasSegmentedWebcam = supportsSegmentedWebcam;
+                double webcamStartOffsetMs = 0;
 
-                var cursorState = cursorPresentation.Resolve(sourceSessionMs, editedMs);
-                var zoomState = zoomer.GetZoomState(editedMs);
-                var activeClicks = GetActiveClickIndicators(
-                    session.ClickEvents,
-                    sourceSessionMs,
-                    settings);
-                string? keyboardHud = GetActiveKeyboardHud(
-                    session.KeyboardEvents,
-                sourceSessionMs,
-                settings);
-                var webcamMode = webcamLayoutResolver.Resolve(editedMs);
+                if (hasContinuousWebcam)
+                {
+                    int webcamW = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
+                    int webcamH = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
+                    int webcamFps = meta.WebcamFps > 0 ? meta.WebcamFps : 30;
 
-                compositor.ComposeFrame(
-                    screenFrame,
-                    cursorState,
-                    zoomState,
-                    activeClicks,
-                    keyboardHud,
-                    hasWebcam && webcamCursor != null
-                        ? webcamCursor.CurrentFrame
-                        : hasSegmentedWebcam && segmentedWebcamCursor is not null && segmentedWebcamCursor.TryGetFrame(sourceSessionMs, out ReadOnlySpan<byte> segmentedWebcamFrame)
-                            ? segmentedWebcamFrame
-                            : ReadOnlySpan<byte>.Empty,
-                    webcamMode,
-                    outputBuffer);
+                    webcamStartOffsetMs = meta.WebcamStartOffsetTicks > 0 && meta.ClockFrequency > 0
+                        ? meta.WebcamStartOffsetTicks / (meta.ClockFrequency / 1000.0)
+                        : 0.0;
 
-                long ptsHns = (long)(editedMs * 10_000);
-                encoder.WriteFrame(new FrameData(outputBuffer, ptsHns, canvasW, canvasH));
+                    webcamReader = new FFmpegFrameReader(session.WebcamVideoPath!, webcamW, webcamH, webcamFps);
+                    webcamCursor = new SequentialFrameCursor(webcamReader, webcamW * webcamH * 4);
+                    if (!webcamCursor.HasFrame)
+                    {
+                        hasContinuousWebcam = false;
+                        webcamReader.Dispose();
+                        webcamReader = null;
+                        webcamCursor = null;
+                    }
+                }
+                else if (hasSegmentedWebcam)
+                {
+                    int webcamW = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
+                    int webcamH = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
+                    int webcamFps = meta.WebcamFps > 0 ? meta.WebcamFps : 30;
+                    segmentedWebcamCursor = new SegmentedWebcamCursor(session.Spans, webcamW, webcamH, webcamFps);
+                }
 
-                progress?.Report(Math.Min(0.85, (double)frameIndex / expectedFrames * 0.85));
+                for (int frameIndex = 0; frameIndex < expectedFrames; frameIndex++)
+                {
+                    pipelineCt.ThrowIfCancellationRequested();
+
+                    double editedMs = frameIndex * 1000.0 / fps;
+                    double sourceSessionMs = timelineMapper.MapEditedToSource(editedMs);
+                    ReadOnlySpan<byte> screenFrame;
+                    if (segmentedScreenCursor is not null)
+                    {
+                        screenFrame = segmentedScreenCursor.GetFrame(sourceSessionMs);
+                    }
+                    else
+                    {
+                        double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
+                        screenCursor!.AdvanceTo(screenDecodeMs);
+                        screenFrame = screenCursor.CurrentFrame;
+                    }
+
+                    long ptsHns = (long)(editedMs * 10_000);
+                    var primaryFrame = ExportOwnedBuffer.Rent(screenFrame.Length);
+                    primaryFrame.CopyFrom(screenFrame);
+
+                    ExportOwnedBuffer? webcamFrame = null;
+                    if (hasContinuousWebcam && webcamCursor is not null)
+                    {
+                        webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - webcamStartOffsetMs));
+                        webcamFrame = ExportOwnedBuffer.Rent(webcamCursor.CurrentFrame.Length);
+                        webcamFrame.CopyFrom(webcamCursor.CurrentFrame);
+                    }
+                    else if (hasSegmentedWebcam && segmentedWebcamCursor is not null
+                        && segmentedWebcamCursor.TryGetFrame(sourceSessionMs, out ReadOnlySpan<byte> segmentedWebcamFrame))
+                    {
+                        webcamFrame = ExportOwnedBuffer.Rent(segmentedWebcamFrame.Length);
+                        webcamFrame.CopyFrom(segmentedWebcamFrame);
+                    }
+
+                    var packet = new DecodedFramePacket(
+                        frameIndex,
+                        editedMs,
+                        sourceSessionMs,
+                        ptsHns,
+                        primaryFrame,
+                        webcamFrame);
+
+                    try
+                    {
+                        await decodeQueue.WriteAsync(packet, pipelineCt);
+                        progressTracker.ReportFrameDecoded(frameIndex + 1);
+                    }
+                    catch
+                    {
+                        packet.Dispose();
+                        throw;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (pipelineCt.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                decodeQueue.Complete(ex);
+                compositeQueue.Complete(ex);
+                pipelineCts.Cancel();
+                throw;
+            }
+            finally
+            {
+                decodeQueue.Complete();
+                segmentedWebcamCursor?.Dispose();
+                webcamReader?.Dispose();
+                segmentedScreenCursor?.Dispose();
+                reader?.Dispose();
+            }
+        }, CancellationToken.None);
+
+        Task compositeTask = Task.Run(async () =>
+        {
+            var webcamLayoutResolver = new WebcamLayoutTimelineResolver(webcamLayout);
+            using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
+
+            if (supportsContinuousWebcam || supportsSegmentedWebcam)
+            {
+                int webcamW = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
+                int webcamH = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
+                compositor.SetupWebcamRenderer(webcamW, webcamH);
             }
 
-            encoder.FinalizeFile();
+            try
+            {
+                await foreach (DecodedFramePacket decodedPacket in decodeQueue.ReadAllAsync(pipelineCt))
+                {
+                    using (decodedPacket)
+                    {
+                        var outputFrame = ExportOwnedBuffer.Rent(canvasBufferLength);
+                        var cursorState = cursorPresentation.Resolve(decodedPacket.SourceSessionMs, decodedPacket.EditedMs);
+                        var zoomState = zoomer.GetZoomState(decodedPacket.EditedMs);
+                        var activeClicks = GetActiveClickIndicators(
+                            session.ClickEvents,
+                            decodedPacket.SourceSessionMs,
+                            settings);
+                        string? keyboardHud = GetActiveKeyboardHud(
+                            session.KeyboardEvents,
+                            decodedPacket.SourceSessionMs,
+                            settings);
+                        var webcamMode = webcamLayoutResolver.Resolve(decodedPacket.EditedMs);
+
+                        compositor.ComposeFrame(
+                            decodedPacket.PrimaryFrame.Span,
+                            cursorState,
+                            zoomState,
+                            activeClicks,
+                            keyboardHud,
+                            decodedPacket.WebcamFrame is not null
+                                ? decodedPacket.WebcamFrame.Span
+                                : ReadOnlySpan<byte>.Empty,
+                            webcamMode,
+                            outputFrame.Buffer);
+
+                        var packet = new CompositedFramePacket(
+                            decodedPacket.FrameIndex,
+                            decodedPacket.PtsHns,
+                            canvasW,
+                            canvasH,
+                            outputFrame);
+
+                        try
+                        {
+                            await compositeQueue.WriteAsync(packet, pipelineCt);
+                            progressTracker.ReportFrameComposited(decodedPacket.FrameIndex + 1);
+                        }
+                        catch
+                        {
+                            packet.Dispose();
+                            throw;
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (pipelineCt.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                compositeQueue.Complete(ex);
+                pipelineCts.Cancel();
+                throw;
+            }
+            finally
+            {
+                compositeQueue.Complete();
+            }
+        }, CancellationToken.None);
+
+        Task encodeTask = Task.Run(async () =>
+        {
+            using var encoder = _encoderFactory(encoderSettings);
+            encoder.Initialize(outputPath, canvasW, canvasH, fps, settings.OutputBitrateMbps * 1_000_000);
+
+            try
+            {
+                await foreach (CompositedFramePacket compositedPacket in compositeQueue.ReadAllAsync(pipelineCt))
+                {
+                    using (compositedPacket)
+                    {
+                        pipelineCt.ThrowIfCancellationRequested();
+                        encoder.WriteFrame(compositedPacket.ToFrameData());
+                        progressTracker.ReportFrameEncoded(compositedPacket.FrameIndex + 1);
+                    }
+                }
+
+                pipelineCt.ThrowIfCancellationRequested();
+                encoder.FinalizeFile();
+            }
+            catch (OperationCanceledException) when (pipelineCt.IsCancellationRequested)
+            {
+            }
+            catch (Exception)
+            {
+                pipelineCts.Cancel();
+                throw;
+            }
+        }, CancellationToken.None);
+
+        Exception? failure = null;
+        try
+        {
+            await Task.WhenAll(decodeTask, compositeTask, encodeTask);
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            pipelineCts.Cancel();
+            try
+            {
+                await Task.WhenAll(decodeTask, compositeTask, encodeTask);
+            }
+            catch
+            {
+            }
         }
         finally
         {
-            segmentedWebcamCursor?.Dispose();
-            webcamReader?.Dispose();
-            segmentedScreenCursor?.Dispose();
-            reader?.Dispose();
+            decodeQueue.DisposePendingItems();
+            compositeQueue.DisposePendingItems();
         }
 
-        return Task.CompletedTask;
+        ct.ThrowIfCancellationRequested();
+
+        if (failure is not null)
+            ExceptionDispatchInfo.Capture(failure).Throw();
+
     }
 
     private static void TryDeleteFile(string path)
@@ -560,7 +710,10 @@ public sealed class ExportPipeline
         var audioPlan = AudioExportPlanBuilder.Build(session, timeline, settings);
         if (audioPlan.Warnings is { Count: > 0 })
         {
-            statusProgress?.Report(new(string.Join(" ", audioPlan.Warnings), string.Empty));
+            statusProgress?.Report(new(
+                string.Join(" ", audioPlan.Warnings),
+                string.Empty,
+                ExportPipelineStage.Finalize));
         }
 
         string args = BuildMuxArguments(videoPath, outputPath, audioPlan);

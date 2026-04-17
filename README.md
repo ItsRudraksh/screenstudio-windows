@@ -1,17 +1,41 @@
 # ScreenStudio Windows
 
-Windows-native screen recorder, editor, and exporter built around a non-destructive session pipeline.
+Windows-native screen recorder, session-based editor, and exporter built around a non-destructive pipeline.
 
 ## Current Status
 
 The implemented repository baseline is complete through:
 
 - V1 foundation through Phase 6
-- post-V1 work through Phase 11E
+- V2 work through Phase 11E
+- V3 work through Phase 14B
 
-The current codebase includes real recording, real session persistence, non-destructive editing, shared preview/export rendering, hardware-aware export, session-library workflow improvements, and post-record presentation tooling layered on top of the same core session model.
+The current codebase includes:
 
-The documentation in this repository is intended to describe the implemented state only.
+- screen recording with optional webcam, system audio, and microphone audio
+- session-backed non-destructive editing
+- shared preview/export rendering
+- imported-video sessions
+- portable `.sspkg` session packaging
+- preview audio and waveforms
+- Windows tray and command palette workflows
+- true region-bounded recording
+- true pause/resume recording with segmented runtime persistence
+- staged and concurrent export-engine-v2 execution
+
+This README is intended to describe implemented repository state only.
+
+## Product Model
+
+ScreenStudio Windows records source media and interaction telemetry into a session folder, then reconstructs presentation at preview/export time instead of baking effects into capture.
+
+At a high level:
+
+1. record screen, optional webcam, and optional audio
+2. persist cursor, click, keyboard, and session metadata as JSON artifacts
+3. author edits through small persisted documents instead of rewriting source media
+4. reload the session through the shared loader
+5. render preview and final export from the same session truth
 
 ## Tech Stack
 
@@ -25,49 +49,50 @@ The documentation in this repository is intended to describe the implemented sta
 | Core library runtime | .NET 9 |
 | Screen capture | Windows Graphics Capture |
 | Webcam capture | WinRT `MediaCapture` / `MediaFrameReader` |
-| Audio capture | WASAPI via NAudio |
-| Offline compositing | SkiaSharp |
-| D3D interop | Vortice Direct3D11 and DXGI |
-| Encode / decode / mux | Bundled `ffmpeg.exe` plus ffmpeg process orchestration |
+| Audio capture/playback | WASAPI via `NAudio` |
+| Offline compositing | `SkiaSharp` |
+| D3D interop | `Vortice.Direct3D11` and `Vortice.DXGI` |
+| Encode / decode / mux | Bundled `ffmpeg.exe` plus process orchestration |
 
 ### Windows APIs And Platform Features Used
 
 The current implementation relies on these Windows-native APIs and platform behaviors:
 
-- Windows Graphics Capture for screen/window/display capture
-- `GraphicsCapturePicker` for target selection
-- Direct3D 11 / DXGI interop for captured frame handling
+- Windows Graphics Capture for display/window capture
+- `GraphicsCapturePicker` for capture target selection
+- Direct3D 11 / DXGI interop for frame handling
 - WinRT `MediaCapture` and `MediaFrameReader` for webcam capture
 - WASAPI loopback and microphone capture
-- low-level mouse and keyboard hooks for cursor, click, keyboard-HUD, and typing telemetry
-- Per-Monitor V2 DPI awareness for cursor-to-frame alignment
-- Win32 hotkey registration and shell/tray integration paths in the app shell
+- low-level mouse and keyboard hooks for cursor, click, keyboard HUD, and typing telemetry
+- Per-Monitor V2 DPI awareness for cursor alignment
+- Win32 hotkey registration and tray/shell integration
+- `WDA_EXCLUDEFROMCAPTURE` during frozen-desktop region-picker launch
 
-### Runtime NuGet Packages And Versions
+## Runtime Packages And Versions
 
-#### App project
+### App Project
 
 | Package | Version | Purpose |
 | --- | --- | --- |
 | `Microsoft.WindowsAppSDK` | `1.7.250401001` | WinUI 3 desktop runtime and tooling |
 | `Microsoft.Windows.SDK.BuildTools` | `10.0.26100.1742` | Windows SDK build support |
 
-#### Core project
+### Core Project
 
 | Package | Version | Purpose |
 | --- | --- | --- |
-| `Vortice.Direct3D11` | `3.8.3` | D3D11 device, texture, and frame interop |
-| `Vortice.DXGI` | `3.8.3` | DXGI adapter and swap/interoperability support |
+| `Vortice.Direct3D11` | `3.8.3` | D3D11 devices, textures, and frame interop |
+| `Vortice.DXGI` | `3.8.3` | DXGI adapter/interoperability support |
 | `NAudio` | `2.3.0` | WASAPI system-audio and microphone capture |
 | `FFMpegCore` | `5.1.0` | ffmpeg process orchestration helpers |
-| `SkiaSharp` | `3.119.2` | Offline compositing, overlays, and preview/export rendering |
+| `SkiaSharp` | `3.119.2` | Offline compositing, overlays, and render output |
 
 ### Bundled External Assets
 
 | Dependency | Location | Purpose |
 | --- | --- | --- |
-| `ffmpeg.exe` | `src/ScreenStudio.App/Assets/ffmpeg/ffmpeg.exe` | Screen/video encode, decode, mux, GIF transcode, and audio graph execution |
-| `click-default.wav` | `src/ScreenStudio.App/Assets/audio/click-default.wav` | Export-only click sound layer default asset |
+| `ffmpeg.exe` | `src/ScreenStudio.App/Assets/ffmpeg/ffmpeg.exe` | Encode, decode, mux, GIF transcode, and audio graph execution |
+| `click-default.wav` | `src/ScreenStudio.App/Assets/audio/click-default.wav` | Export-only click sound default asset |
 | `icon.ico` | `src/ScreenStudio.App/Assets/icon/icon.ico` | App and tray icon asset |
 
 ## What Is Implemented Now
@@ -75,17 +100,21 @@ The current implementation relies on these Windows-native APIs and platform beha
 ### Recording and session workflow
 
 - full-display recording through Windows Graphics Capture
-- optional webcam recording as an independent stream
+- optional webcam recording as a separate stream
 - system audio and microphone capture as separate tracks
-- cursor, click, and keyboard telemetry capture as session artifacts
-- bounded partial-screen workflow that still records the full selected display and persists a recording-region bootstrap for export crop
-- pre-record project defaults that are captured into each session as `initial_export_settings.json`
-- recording lifecycle markers used to classify interrupted sessions more truthfully
+- cursor, click, and keyboard telemetry capture
+- session library over the local session root
+- truthful interrupted-session detection and discard flow
+- pre-record project defaults persisted into the session
+- additive runtime-v2 session artifacts
+- true screenshot-backed region selection before recording
+- true bounded region capture through the existing capture engine
+- true pause/resume with segmented runtime/media persistence
 
 ### Editing and preview/export parity
 
 - non-destructive timeline speed editing
-- shared preview/export path for layout, cursor, webcam, audio, and presentation state
+- shared preview/export layout and compositing path
 - manual zoom authoring
 - spatial crop authoring
 - focus-region spotlighting
@@ -93,79 +122,65 @@ The current implementation relies on these Windows-native APIs and platform beha
 - typing-burst detection from keyboard telemetry
 - per-suggestion typing review with `Jump to`, `Apply`, and `Dismiss`
 - current-frame copy from the shared visible preview path
+- preview audio transport aligned to edited time
+- waveform support for supported source-continuous tracks
 
 ### Presentation and export controls
 
-- hardware encoder capability detection and hardware-accelerated export path integration
-- image background selection with fit behavior
+- hardware encoder capability detection
+- hardware-accelerated export with preserved software fallback
+- image backgrounds
 - motion and zoom polish controls
-- cursor smoothing toggle
-- cursor scale control
-- click-style selection
-- custom cursor image and hotspot settings
-- dynamic webcam layout with `PictureInPicture`, `Hidden`, and `FullScreen` modes
-- webcam layout authoring on an edited-time range lane
-- timeline-bounded cursor visibility authoring
-- export-only background music and click-sound layers
+- cursor smoothing, scale, click style, and custom cursor image support
+- dynamic webcam layout and bounded webcam framing refinement
+- timeline-bounded cursor visibility
+- export-only background music and click-sound layering
 - per-segment source-audio volume editing
-- bounded custom output width and height authoring
+- custom output width and height
 - MP4 and GIF export
+- stage-aware export progress messaging
+- concurrent decode/composite/encode export workers
 
 ### Workflow and shell improvements
 
-- in-app session library over the existing session root
-- latest-session selection restore and lazy thumbnail generation
-- `Open`, `Reveal`, `Reuse Settings`, `Refresh`, and interrupted-session discard flows
-- quick-access global hotkeys for start, stop, and show
-- Windows-native system tray entry point with truthful recording actions
-- close-to-tray behavior instead of forced full shutdown
+- global hotkeys for show/start/stop
+- Windows-native tray entrypoint
+- close-to-tray behavior
+- bounded shared `Ctrl+K` command palette
 
-### Presets and portability
+### Import, presets, and portability
 
 - reusable local export presets
-- preset import preview and validation
-- duplicate-name conflict handling on import
-- overwrite confirmation on preset export to file
-- imported platform presets normalized back to local `Custom`
-
-## Architecture Summary
-
-The application is built around a stable separation between capture-time truth and export-time presentation:
-
-1. record source media and interaction telemetry into a session folder
-2. persist authored metadata as small JSON documents instead of rewriting media
-3. reload the session through `SessionLoader`
-4. map edited time back to source time for preview and export
-5. resolve layout, overlays, cursor, webcam, audio, and presentation state at render time
-6. composite offline and package the final MP4 or GIF
-
-This is why new post-V1 features were able to land without replacing the recording model.
-
-For a full subsystem walkthrough, see [outputs/ARCHITECTURE_AND_SYSTEM_DESIGN.md](outputs/ARCHITECTURE_AND_SYSTEM_DESIGN.md).
+- preset import/export/update/delete flows
+- existing local video import into normal session folders
+- portable `.sspkg` session export/import with validation and duplicate-import suffixing
 
 ## Session Artifacts
 
-A modern session can include the following persisted artifacts:
+A modern session can include any combination of these artifacts depending on how it was recorded or imported:
 
 | Artifact | Purpose |
 | --- | --- |
-| `screen.mp4` | primary captured screen video |
-| `webcam.mp4` | optional webcam recording |
-| `system_audio.wav` | optional system audio track |
-| `mic_audio.wav` | optional microphone track |
+| `screen.mp4` | legacy primary captured screen video |
+| `webcam.mp4` | legacy optional webcam recording |
+| `system_audio.wav` | legacy optional system audio track |
+| `mic_audio.wav` | legacy optional microphone track |
 | `cursor_events.json` | cursor telemetry |
 | `click_events.json` | click telemetry |
-| `keyboard_events.json` | keyboard telemetry used by HUD and typing suggestions |
+| `keyboard_events.json` | keyboard telemetry |
 | `session_metadata.json` | capture dimensions, durations, offsets, and media flags |
 | `timeline_edits.json` | non-destructive timeline edit document |
 | `manual_zoom_events.json` | manual zoom authoring document |
 | `webcam_layout_events.json` | edited-time webcam layout document |
 | `cursor_hidden_ranges.json` | edited-time cursor visibility document |
 | `segment_volume_ranges.json` | edited-time source-audio gain document |
-| `initial_export_settings.json` | session-owned snapshot of recording-start project/export defaults |
-| `recording_lifecycle.json` | transient lifecycle marker for interrupted-session recovery state |
-
-The exact set depends on how the session was recorded and edited.
+| `initial_export_settings.json` | session-owned snapshot of recording-start defaults |
+| `recording_lifecycle.json` | transient lifecycle marker for interrupted-session classification |
+| `recording_runtime.json` | additive runtime-v2 logical span/finalize contract |
+| `session_capabilities.json` | additive capability flags |
+| `media_sources.json` | additive media topology document |
+| `media\primary.<ext>` | imported primary media for imported-video sessions |
+| `media\...` | segmented primary/webcam/audio media for newer runtime-v2 sessions |
 
 ## Repository Layout
 
@@ -178,7 +193,7 @@ tests/
   ScreenStudio.Core.Tests/   core validation suite
 plans/                       condensed current context and roadmap docs
 outputs/                     milestone and architecture documentation
-bugs/                        comparative gap analysis and roadmap guidance
+bugs/                        gap-analysis and planning support docs
 ```
 
 ## Supported Platform
@@ -187,38 +202,36 @@ bugs/                        comparative gap analysis and roadmap guidance
 
 - app target framework: `net10.0-windows10.0.19041.0`
 - core target framework: `net9.0-windows10.0.19041.0`
-- app runtime identifier: `win-x64`
-- app platform target: `x64`
-- app packaging mode: unpackaged desktop app
-- app target platform minimum version: `10.0.17763.0`
-- app supported OS platform version: `10.0.17763.0`
+- runtime identifier: `win-x64`
+- platform target: `x64`
+- packaging mode: unpackaged desktop app
 
 ### Practical OS Interpretation
 
-The repository is clearly aimed at modern Windows 10 / Windows 11 x64 desktops using WinUI 3, Windows Graphics Capture, D3D11 interop, and WinRT media capture. While the app project declares a lower platform minimum, the practical implementation and current validation baseline are centered on `windows10.0.19041.0` and newer-style Windows 10/11 environments.
+The repository is aimed at modern Windows 10 / Windows 11 x64 desktops using WinUI 3, Windows Graphics Capture, Direct3D 11 interop, and WinRT media capture.
 
 ## Minimum Hardware And Runtime Requirements
 
-This repository does not currently ship a benchmarked support matrix or a formally certified "minimum spec" document. The safest implementation-backed statement is a practical requirement set derived from the current code and project targets.
+This repository does not currently ship a benchmarked or formally certified support matrix. The safest implementation-backed statement is the practical requirement set below.
 
 | Requirement Area | Practical Requirement |
 | --- | --- |
 | CPU architecture | 64-bit CPU, because the app targets `win-x64` and `x64` |
 | GPU / graphics | A Direct3D 11-capable Windows system that supports Windows Graphics Capture |
 | Display capture | At least one capturable window or display target supported by Windows Graphics Capture |
-| RAM | No benchmarked minimum is documented in-repo; enough memory for WinUI, D3D capture, Skia compositing, ffmpeg-based encode/decode, and optional webcam/audio paths |
-| Storage | Enough free local disk space for session folders containing MP4/WAV/JSON artifacts plus exported outputs |
+| RAM | No benchmarked minimum is documented in-repo; enough memory for WinUI, D3D capture, Skia compositing, ffmpeg-based encode/decode, optional webcam, and optional multi-track audio |
+| Storage | Enough free local disk space for session folders, segmented media, preview cache, packages, and exported outputs |
 | Audio devices | Optional overall, but required for system-audio and microphone features |
-| Webcam | Optional overall, but required for webcam recording and webcam-layout presentation features |
+| Webcam | Optional overall, but required for webcam recording and webcam-layout features |
 
 ### Conservative Practical Setup
 
 For actual use or development, the current repository state is best matched to:
 
 - Windows 10 or Windows 11 x64
-- a D3D11-capable GPU with working graphics drivers
+- a D3D11-capable GPU with working drivers
 - at least one normal desktop/display capture target
-- sufficient local disk space for multi-track recorded sessions
+- sufficient local disk space for multi-track sessions and exports
 - optional but standard Windows audio and webcam devices if those features are used
 
 ## Main Runtime Areas
@@ -227,18 +240,20 @@ For actual use or development, the current repository state is best matched to:
 
 - `src/ScreenStudio.App/MainWindow.xaml.cs`
 - `src/ScreenStudio.App/ExportWindow.xaml.cs`
+- `src/ScreenStudio.App/RegionPickerWindow.xaml.cs`
 
 ### Recording and session persistence
 
 - `src/ScreenStudio.Core/Session/RecordingSession.cs`
+- `src/ScreenStudio.Core/Session/RecordingRuntimeDocument.cs`
 - `src/ScreenStudio.Core/Session/SessionProjectSettingsDocument.cs`
-- `src/ScreenStudio.Core/Session/RecordingLifecycleMarkerStore.cs`
 - `src/ScreenStudio.Core/Export/SessionLoader.cs`
 
 ### Preview, export, and compositing
 
 - `src/ScreenStudio.Core/Export/PreviewFrameRenderer.cs`
 - `src/ScreenStudio.Core/Export/PreviewPlaybackSession.cs`
+- `src/ScreenStudio.Core/Export/PreviewAudioMixCache.cs`
 - `src/ScreenStudio.Core/Export/ExportPipeline.cs`
 - `src/ScreenStudio.Core/Compositing/FrameCompositor.cs`
 
@@ -250,45 +265,37 @@ For actual use or development, the current repository state is best matched to:
 - `src/ScreenStudio.Core/Editing/SegmentVolumeDocument.cs`
 - `src/ScreenStudio.Core/Editing/TypingBurstSuggestionEngine.cs`
 
-### Presets and settings
+### Session/media topology
 
-- `src/ScreenStudio.Core/Models/ExportSettings.cs`
-- `src/ScreenStudio.Core/Presets/ExportPresetStore.cs`
-- `src/ScreenStudio.Core/Presets/PreRecordingProjectSettingsStore.cs`
+- `src/ScreenStudio.Core/Session/SessionCapabilitiesDocument.cs`
+- `src/ScreenStudio.Core/Session/SessionMediaSourcesDocument.cs`
+- `src/ScreenStudio.Core/Session/SessionMediaSourceResolver.cs`
 
-## Build and Verification
+## Build And Verification
 
-Canonical verification commands for the current repository are:
+Canonical verification commands:
 
 ```powershell
 dotnet build src\ScreenStudio.Core\ScreenStudio.Core.csproj -c Debug --nologo
-.\build-app.ps1
 dotnet test tests\ScreenStudio.Core.Tests\ScreenStudio.Core.Tests.csproj -v minimal
+.\build-app.ps1
 ```
 
-### Latest Recorded Validation Snapshot
+Latest reported repository-wide validation baseline:
 
-The current repo context records:
+- `363` passing tests on `net9.0-windows10.0.19041.0`
+- `363` passing tests on `net10.0-windows10.0.19041.0`
 
-- core build passing
-- app build passing through `.\build-app.ps1`
-- `305` passing tests on `net9.0-windows10.0.19041.0`
-- `305` passing tests on `net10.0-windows10.0.19041.0`
+Use [build_test_verification_commands.txt](C:\Coding\screenstudio-windows\build_test_verification_commands.txt) if you specifically need the canonical command list file.
 
-## Key Documents
+## Documentation Map
 
-- [plans/screenstudio-windows-context.md](plans/screenstudio-windows-context.md) — condensed current implementation baseline
-- [outputs/V1_COMPLETION.md](outputs/V1_COMPLETION.md) — Phase 1 through Phase 6 milestone summary
-- [outputs/V2_COMPLETION.md](outputs/V2_COMPLETION.md) — Phase 7A through Phase 11E milestone summary
-- [outputs/ARCHITECTURE_AND_SYSTEM_DESIGN.md](outputs/ARCHITECTURE_AND_SYSTEM_DESIGN.md) — current architecture walkthrough
-- [plans/post_v1_roadmap.md](plans/post_v1_roadmap.md) — post-V1 roadmap and delivered status
-
-## Known Boundaries and Deferred Areas
-
-The current post-V1 baseline is intentionally bounded. As of the implemented Phase 11E state:
-
-- Phase 7E existing video import remains on hold
-- full pause/resume recording is still deferred
-- the bounded command-menu idea was deferred rather than folded into 11E
-- additional camera crop/zoom refinement beyond the shipped 11E scope remains deferred
-- the project remains a non-destructive desktop editor/exporter, not a cloud sharing platform or full multi-track NLE
+- [plans/screenstudio-windows-context.md](C:\Coding\screenstudio-windows\plans\screenstudio-windows-context.md): current implemented baseline
+- [plans/post_v2_roadmap.md](C:\Coding\screenstudio-windows\plans\post_v2_roadmap.md): completed post-V2 roadmap record
+- [outputs/V1_COMPLETION.md](C:\Coding\screenstudio-windows\outputs\V1_COMPLETION.md): Phase 1 through Phase 6 summary
+- [outputs/V2_COMPLETION.md](C:\Coding\screenstudio-windows\outputs\V2_COMPLETION.md): Phase 7A through Phase 11E summary
+- [outputs/PHASE_12_COMPLETION.md](C:\Coding\screenstudio-windows\outputs\PHASE_12_COMPLETION.md): Phase 12 summary
+- [outputs/PHASE_13_COMPLETION.md](C:\Coding\screenstudio-windows\outputs\PHASE_13_COMPLETION.md): Phase 13 summary
+- [outputs/PHASE_14_COMPLETION.md](C:\Coding\screenstudio-windows\outputs\PHASE_14_COMPLETION.md): Phase 14 summary
+- [outputs/V3_COMPLETION.md](C:\Coding\screenstudio-windows\outputs\V3_COMPLETION.md): unified Phase 12A through Phase 14B summary
+- [outputs/ARCHITECTURE_AND_SYSTEM_DESIGN.md](C:\Coding\screenstudio-windows\outputs\ARCHITECTURE_AND_SYSTEM_DESIGN.md): deeper subsystem walkthrough

@@ -11,12 +11,13 @@ public class ExportPipelineHardwareFallbackTests
         var pipeline = new ExportPipeline();
         var plan = CreateEncoderPlan(ExportVideoEncoderKind.SoftwareX264, hardwareAvailable: false);
         int attemptCount = 0;
+        var tracker = new ExportPipelineProgressTracker(10, progress: null, statusProgress: null);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             pipeline.ExecuteEncodeWithFallbackAsync(
                 plan,
                 Path.GetTempFileName(),
-                statusProgress: null,
+                tracker,
                 (encoderSettings, _, _) =>
                 {
                     attemptCount++;
@@ -34,11 +35,15 @@ public class ExportPipelineHardwareFallbackTests
         var plan = CreateEncoderPlan(ExportVideoEncoderKind.H264Nvenc, hardwareAvailable: true);
         int attemptCount = 0;
         var statusUpdates = new List<ExportStatusUpdate>();
+        var tracker = new ExportPipelineProgressTracker(
+            10,
+            progress: null,
+            new CallbackProgress<ExportStatusUpdate>(statusUpdates.Add));
 
         var outcome = await pipeline.ExecuteEncodeWithFallbackAsync(
             plan,
             Path.GetTempFileName(),
-            new CallbackProgress<ExportStatusUpdate>(statusUpdates.Add),
+            tracker,
             (encoderSettings, _, _) =>
             {
                 attemptCount++;
@@ -53,6 +58,7 @@ public class ExportPipelineHardwareFallbackTests
         Assert.True(outcome.UsedSoftwareFallback);
         Assert.Equal("libx264", outcome.EncoderSettings.CodecName);
         Assert.Contains(statusUpdates, update => update.Message.Contains("retrying with software", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(statusUpdates, update => update.AttemptIndex == 2 && update.UsedSoftwareFallback);
     }
 
     [Fact]
@@ -61,12 +67,13 @@ public class ExportPipelineHardwareFallbackTests
         var pipeline = new ExportPipeline();
         var plan = CreateEncoderPlan(ExportVideoEncoderKind.H264Nvenc, hardwareAvailable: true);
         int attemptCount = 0;
+        var tracker = new ExportPipelineProgressTracker(10, progress: null, statusProgress: null);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             pipeline.ExecuteEncodeWithFallbackAsync(
                 plan,
                 Path.GetTempFileName(),
-                statusProgress: null,
+                tracker,
                 (encoderSettings, _, _) =>
                 {
                     attemptCount++;

@@ -64,7 +64,17 @@ public sealed record ExportEncoderPlan(
     };
 }
 
-public sealed record ExportStatusUpdate(string Message, string ActiveEncoderLabel);
+public sealed record ExportStatusUpdate(
+    string Message,
+    string ActiveEncoderLabel,
+    ExportPipelineStage Stage = ExportPipelineStage.Setup,
+    int AttemptIndex = 1,
+    double? OverallProgress = null,
+    int? TotalFrames = null,
+    int? DecodedFrames = null,
+    int? CompositedFrames = null,
+    int? EncodedFrames = null,
+    bool UsedSoftwareFallback = false);
 
 internal sealed record ExportExecutionPlan(
     ExportRenderPlan RenderPlan,

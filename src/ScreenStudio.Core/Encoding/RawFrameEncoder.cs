@@ -20,7 +20,7 @@ public sealed class RawFrameEncoder : IVideoEncoder
     }
 
     public void WriteFrame(FrameData frame)
-        => _stream!.Write(frame.Pixels);
+        => _stream!.Write(frame.Pixels, 0, frame.ByteCount);
 
     public void FinalizeFile()
         => _stream?.Flush();
