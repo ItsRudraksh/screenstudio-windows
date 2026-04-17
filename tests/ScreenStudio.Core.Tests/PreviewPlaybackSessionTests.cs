@@ -41,23 +41,19 @@ public sealed class PreviewPlaybackSessionTests
     }
 
     [Fact]
-    public void EnsurePlaybackSupported_ThrowsForSegmentedPrimaryVideo()
+    public void EnsurePlaybackSupported_AllowsSegmentedPrimaryVideo()
     {
         var session = CreateSessionData(segmentedPrimaryVideo: true);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => PreviewPlaybackSession.EnsurePlaybackSupported(session));
-
-        Assert.Contains("Segmented primary video playback preview", ex.Message, StringComparison.OrdinalIgnoreCase);
+        PreviewPlaybackSession.EnsurePlaybackSupported(session);
     }
 
     [Fact]
-    public void EnsurePreviewStillSupported_ThrowsForSegmentedPrimaryVideo()
+    public void EnsurePreviewStillSupported_AllowsSegmentedPrimaryVideo()
     {
         var session = CreateSessionData(segmentedPrimaryVideo: true);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => PreviewFrameRenderer.EnsurePreviewSupported(session));
-
-        Assert.Contains("Segmented primary video preview", ex.Message, StringComparison.OrdinalIgnoreCase);
+        PreviewFrameRenderer.EnsurePreviewSupported(session);
     }
 
     private static RecordingSessionData CreateSessionData(bool segmentedPrimaryVideo)

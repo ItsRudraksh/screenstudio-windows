@@ -47,6 +47,9 @@ public sealed partial class MainWindow : Window
         IdleArmed,
         Starting,
         Recording,
+        Pausing,
+        Paused,
+        Resuming,
         Stopping,
         Faulted,
     }
@@ -78,6 +81,8 @@ public sealed partial class MainWindow : Window
     private bool _isUpdatingRecordToggle;
     private bool _isStartingRecording;
     private bool _isStoppingRecording;
+    private bool _isPausingRecording;
+    private bool _isResumingRecording;
     private bool _hasRecordingFault;
     private int _interruptedSessionCount;
     private bool _isRecordingRegionSelectionArmed;
@@ -210,6 +215,9 @@ public sealed partial class MainWindow : Window
 
         await TryStopRecordingAsync(RecordingTrigger.UiButton);
     }
+
+    private async void OnPauseResumeClick(object sender, RoutedEventArgs e)
+        => await TryTogglePauseResumeAsync(RecordingTrigger.UiButton);
 
     private async void OnCommandPaletteInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
@@ -377,6 +385,10 @@ public sealed partial class MainWindow : Window
             case GlobalHotkeyAction.ShowWindow:
                 RestoreAndActivateWindow();
                 break;
+
+            case GlobalHotkeyAction.PauseResume:
+                await TryTogglePauseResumeAsync(RecordingTrigger.GlobalHotkey);
+                break;
         }
     }
 
@@ -409,6 +421,8 @@ public sealed partial class MainWindow : Window
             _systemTrayController = new SystemTrayController(_windowHandle, iconPath);
             _systemTrayController.ShowRequested += OnTrayShowRequested;
             _systemTrayController.StartRequested += OnTrayStartRequested;
+            _systemTrayController.PauseRequested += OnTrayPauseRequested;
+            _systemTrayController.ResumeRequested += OnTrayResumeRequested;
             _systemTrayController.StopRequested += OnTrayStopRequested;
             _systemTrayController.ExitRequested += OnTrayExitRequested;
         }
@@ -427,6 +441,12 @@ public sealed partial class MainWindow : Window
 
     private void OnTrayStartRequested(object? sender, EventArgs e)
         => _ = TryStartRecordingAsync(RecordingTrigger.Tray);
+
+    private void OnTrayPauseRequested(object? sender, EventArgs e)
+        => _ = TryPauseRecordingAsync(RecordingTrigger.Tray);
+
+    private void OnTrayResumeRequested(object? sender, EventArgs e)
+        => _ = TryResumeRecordingAsync(RecordingTrigger.Tray);
 
     private void OnTrayStopRequested(object? sender, EventArgs e)
         => _ = TryStopRecordingAsync(RecordingTrigger.Tray);
@@ -530,7 +550,7 @@ public sealed partial class MainWindow : Window
     private async Task TryStopRecordingAsync(RecordingTrigger trigger)
     {
         RecordingCommandState state = GetRecordingCommandState();
-        if (state is not RecordingCommandState.Recording || _session is null)
+        if (state is not RecordingCommandState.Recording and not RecordingCommandState.Paused || _session is null)
             return;
 
         _isStoppingRecording = true;
@@ -565,6 +585,81 @@ public sealed partial class MainWindow : Window
         finally
         {
             _isStoppingRecording = false;
+            RefreshPrimaryActionStates();
+            RefreshWindowStatePresentation();
+        }
+    }
+
+    private Task TryTogglePauseResumeAsync(RecordingTrigger trigger)
+    {
+        RecordingCommandState state = GetRecordingCommandState();
+        return state switch
+        {
+            RecordingCommandState.Recording => TryPauseRecordingAsync(trigger),
+            RecordingCommandState.Paused => TryResumeRecordingAsync(trigger),
+            _ => Task.CompletedTask,
+        };
+    }
+
+    private async Task TryPauseRecordingAsync(RecordingTrigger trigger)
+    {
+        RecordingCommandState state = GetRecordingCommandState();
+        if (state is not RecordingCommandState.Recording || _session is null)
+            return;
+
+        _isPausingRecording = true;
+        _recordingStatusOverride = null;
+        RefreshPrimaryActionStates();
+        RefreshWindowStatePresentation();
+
+        try
+        {
+            await _session.PauseRecordingAsync();
+            _recordingStatusOverride = "Recording paused.";
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[MainWindow] PauseRecording failed: {ex}");
+            _hasRecordingFault = true;
+            _recordingStatusOverride = $"Error while pausing: {ex.Message}";
+            if (trigger is RecordingTrigger.GlobalHotkey or RecordingTrigger.Tray)
+                RestoreAndActivateWindow();
+        }
+        finally
+        {
+            _isPausingRecording = false;
+            RefreshPrimaryActionStates();
+            RefreshWindowStatePresentation();
+        }
+    }
+
+    private async Task TryResumeRecordingAsync(RecordingTrigger trigger)
+    {
+        RecordingCommandState state = GetRecordingCommandState();
+        if (state is not RecordingCommandState.Paused || _session is null)
+            return;
+
+        _isResumingRecording = true;
+        _recordingStatusOverride = null;
+        RefreshPrimaryActionStates();
+        RefreshWindowStatePresentation();
+
+        try
+        {
+            await _session.ResumeRecordingAsync();
+            _recordingStatusOverride = "Recording resumed.";
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[MainWindow] ResumeRecording failed: {ex}");
+            _hasRecordingFault = true;
+            _recordingStatusOverride = $"Error while resuming: {ex.Message}";
+            if (trigger is RecordingTrigger.GlobalHotkey or RecordingTrigger.Tray)
+                RestoreAndActivateWindow();
+        }
+        finally
+        {
+            _isResumingRecording = false;
             RefreshPrimaryActionStates();
             RefreshWindowStatePresentation();
         }
@@ -1878,20 +1973,32 @@ public sealed partial class MainWindow : Window
         RecordingCommandState state = GetRecordingCommandState();
         bool isRecordingWorkflowActive = state is RecordingCommandState.Starting
             or RecordingCommandState.Recording
+            or RecordingCommandState.Pausing
+            or RecordingCommandState.Paused
+            or RecordingCommandState.Resuming
             or RecordingCommandState.Stopping;
         string? preferredRevealDir = GetPreferredRevealDirectory();
         string? preferredOpenDir = GetPreferredOpenableSessionDirectory();
         bool canUseRecordToggle = CanStartRecordingFromShell(state) || CanStopRecordingFromShell(state);
+        bool canPauseResume = CanPauseRecordingFromShell(state) || CanResumeRecordingFromShell(state);
 
         RecordToggle.Content = state is RecordingCommandState.Recording
+            or RecordingCommandState.Pausing
+            or RecordingCommandState.Paused
+            or RecordingCommandState.Resuming
             or RecordingCommandState.Starting
             or RecordingCommandState.Stopping
             ? "⏹  Stop Recording"
             : "⏺  Start Recording";
         SetRecordToggleChecked(state is RecordingCommandState.Recording
+            or RecordingCommandState.Pausing
+            or RecordingCommandState.Paused
+            or RecordingCommandState.Resuming
             or RecordingCommandState.Starting
             or RecordingCommandState.Stopping);
         RecordToggle.IsEnabled = canUseRecordToggle;
+        PauseResumeButton.Content = CanResumeRecordingFromShell(state) ? "▶  Resume" : "⏸  Pause";
+        PauseResumeButton.IsEnabled = canPauseResume;
         PickTargetButton.IsEnabled = !isRecordingWorkflowActive;
         PartialRecordingAreaToggle.IsEnabled = !isRecordingWorkflowActive;
         SelectRecordingAreaButton.IsEnabled = !isRecordingWorkflowActive
@@ -2430,6 +2537,9 @@ public sealed partial class MainWindow : Window
             RecordingCommandState.IdleUnarmed => "Select a capture target before starting recording.",
             RecordingCommandState.Starting => "Recording is already starting.",
             RecordingCommandState.Recording => "A recording is already in progress.",
+            RecordingCommandState.Pausing => "Recording is already pausing.",
+            RecordingCommandState.Paused => "Resume or stop the current recording before starting another one.",
+            RecordingCommandState.Resuming => "Recording is already resuming.",
             RecordingCommandState.Stopping => "Wait for the current recording to finish stopping.",
             RecordingCommandState.Faulted => "Resolve the current recording fault before starting again.",
             _ => "Start recording is unavailable in the current state.",
@@ -2442,6 +2552,8 @@ public sealed partial class MainWindow : Window
             : state switch
             {
                 RecordingCommandState.Starting => "Wait for recording to start before stopping it.",
+                RecordingCommandState.Pausing => "Wait for recording to finish pausing before stopping it.",
+                RecordingCommandState.Resuming => "Wait for recording to finish resuming before stopping it.",
                 RecordingCommandState.Stopping => "Recording is already stopping.",
                 _ => "No active recording is running.",
             };
@@ -2548,8 +2660,17 @@ public sealed partial class MainWindow : Window
         if (_isStartingRecording)
             return RecordingCommandState.Starting;
 
+        if (_isPausingRecording)
+            return RecordingCommandState.Pausing;
+
+        if (_isResumingRecording)
+            return RecordingCommandState.Resuming;
+
         if (_isStoppingRecording)
             return RecordingCommandState.Stopping;
+
+        if (_session?.IsPaused == true)
+            return RecordingCommandState.Paused;
 
         if (_session?.IsRecording == true)
             return RecordingCommandState.Recording;
@@ -2569,11 +2690,21 @@ public sealed partial class MainWindow : Window
                 && _session is not null);
 
     private static bool CanStopRecordingFromShell(RecordingCommandState state)
+        => state is RecordingCommandState.Recording
+            or RecordingCommandState.Paused;
+
+    private static bool CanPauseRecordingFromShell(RecordingCommandState state)
         => state == RecordingCommandState.Recording;
+
+    private static bool CanResumeRecordingFromShell(RecordingCommandState state)
+        => state == RecordingCommandState.Paused;
 
     private static bool CanExitApplicationFromTray(RecordingCommandState state)
         => state is not RecordingCommandState.Starting
             and not RecordingCommandState.Recording
+            and not RecordingCommandState.Pausing
+            and not RecordingCommandState.Paused
+            and not RecordingCommandState.Resuming
             and not RecordingCommandState.Stopping;
 
     private void RefreshWindowStatePresentation()
@@ -2585,6 +2716,9 @@ public sealed partial class MainWindow : Window
             RecordingCommandState.IdleArmed => "ScreenStudio — Ready",
             RecordingCommandState.Starting => "ScreenStudio — Starting",
             RecordingCommandState.Recording => "ScreenStudio — Recording",
+            RecordingCommandState.Pausing => "ScreenStudio — Pausing",
+            RecordingCommandState.Paused => "ScreenStudio — Paused",
+            RecordingCommandState.Resuming => "ScreenStudio — Resuming",
             RecordingCommandState.Stopping => "ScreenStudio — Finalizing",
             _ => "ScreenStudio — Capture",
         };
@@ -2606,6 +2740,8 @@ public sealed partial class MainWindow : Window
 
         _systemTrayController.ShowRequested -= OnTrayShowRequested;
         _systemTrayController.StartRequested -= OnTrayStartRequested;
+        _systemTrayController.PauseRequested -= OnTrayPauseRequested;
+        _systemTrayController.ResumeRequested -= OnTrayResumeRequested;
         _systemTrayController.StopRequested -= OnTrayStopRequested;
         _systemTrayController.ExitRequested -= OnTrayExitRequested;
         _systemTrayController.Dispose();
@@ -2616,12 +2752,43 @@ public sealed partial class MainWindow : Window
     {
         bool canStop = CanStopRecordingFromShell(state);
         bool canStart = CanStartRecordingFromShell(state);
+        bool canPause = CanPauseRecordingFromShell(state);
+        bool canResume = CanResumeRecordingFromShell(state);
+
+        string primaryActionLabel;
+        SystemTrayPrimaryAction primaryAction;
+        bool isPrimaryActionEnabled;
+
+        if (canResume)
+        {
+            primaryActionLabel = "Resume Recording";
+            primaryAction = SystemTrayPrimaryAction.ResumeRecording;
+            isPrimaryActionEnabled = true;
+        }
+        else if (canPause)
+        {
+            primaryActionLabel = "Pause Recording";
+            primaryAction = SystemTrayPrimaryAction.PauseRecording;
+            isPrimaryActionEnabled = true;
+        }
+        else if (canStop)
+        {
+            primaryActionLabel = "Stop Recording";
+            primaryAction = SystemTrayPrimaryAction.StopRecording;
+            isPrimaryActionEnabled = true;
+        }
+        else
+        {
+            primaryActionLabel = "Start Recording";
+            primaryAction = SystemTrayPrimaryAction.StartRecording;
+            isPrimaryActionEnabled = canStart;
+        }
 
         return new SystemTrayState(
             ToolTipText: BuildSystemTrayToolTipText(state),
-            PrimaryActionLabel: canStop ? "Stop Recording" : "Start Recording",
-            PrimaryAction: canStop ? SystemTrayPrimaryAction.StopRecording : SystemTrayPrimaryAction.StartRecording,
-            IsPrimaryActionEnabled: canStop || canStart,
+            PrimaryActionLabel: primaryActionLabel,
+            PrimaryAction: primaryAction,
+            IsPrimaryActionEnabled: isPrimaryActionEnabled,
             CanExit: CanExitApplicationFromTray(state));
     }
 

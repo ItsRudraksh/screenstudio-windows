@@ -19,6 +19,7 @@ public sealed class GlobalHotkeyService : IDisposable
     private const int StartRecordingHotkeyId = 1001;
     private const int StopRecordingHotkeyId = 1002;
     private const int ShowWindowHotkeyId = 1003;
+    private const int PauseResumeHotkeyId = 1004;
 
     private static readonly HotkeyNativeMethods.SubclassProc SubclassProcInstance = SubclassWndProc;
 
@@ -27,6 +28,7 @@ public sealed class GlobalHotkeyService : IDisposable
         [GlobalHotkeyAction.StartRecording] = GlobalHotkeyRegistrationState.DisabledBySetting,
         [GlobalHotkeyAction.StopRecording] = GlobalHotkeyRegistrationState.DisabledBySetting,
         [GlobalHotkeyAction.ShowWindow] = GlobalHotkeyRegistrationState.DisabledBySetting,
+        [GlobalHotkeyAction.PauseResume] = GlobalHotkeyRegistrationState.DisabledBySetting,
     };
 
     private readonly Dictionary<GlobalHotkeyAction, int> _hotkeyIds = new()
@@ -34,6 +36,7 @@ public sealed class GlobalHotkeyService : IDisposable
         [GlobalHotkeyAction.StartRecording] = StartRecordingHotkeyId,
         [GlobalHotkeyAction.StopRecording] = StopRecordingHotkeyId,
         [GlobalHotkeyAction.ShowWindow] = ShowWindowHotkeyId,
+        [GlobalHotkeyAction.PauseResume] = PauseResumeHotkeyId,
     };
 
     private readonly Dictionary<int, GlobalHotkeyAction> _actionsByHotkeyId = new()
@@ -41,6 +44,7 @@ public sealed class GlobalHotkeyService : IDisposable
         [StartRecordingHotkeyId] = GlobalHotkeyAction.StartRecording,
         [StopRecordingHotkeyId] = GlobalHotkeyAction.StopRecording,
         [ShowWindowHotkeyId] = GlobalHotkeyAction.ShowWindow,
+        [PauseResumeHotkeyId] = GlobalHotkeyAction.PauseResume,
     };
 
     private readonly HashSet<GlobalHotkeyAction> _registeredActions = [];
@@ -98,6 +102,7 @@ public sealed class GlobalHotkeyService : IDisposable
 
         UpdateRegistration(GlobalHotkeyAction.StartRecording, normalized.EnableRecordingHotkeys);
         UpdateRegistration(GlobalHotkeyAction.StopRecording, normalized.EnableRecordingHotkeys);
+        UpdateRegistration(GlobalHotkeyAction.PauseResume, normalized.EnableRecordingHotkeys);
         UpdateRegistration(GlobalHotkeyAction.ShowWindow, normalized.EnableShowWindowHotkey);
 
         RegistrationStatesChanged?.Invoke();
@@ -113,6 +118,7 @@ public sealed class GlobalHotkeyService : IDisposable
         GlobalHotkeyAction.StartRecording => "Ctrl+Shift+F9",
         GlobalHotkeyAction.StopRecording => "Ctrl+Shift+F10",
         GlobalHotkeyAction.ShowWindow => "Ctrl+Shift+F8",
+        GlobalHotkeyAction.PauseResume => "Ctrl+Shift+F11",
         _ => string.Empty,
     };
 
@@ -212,6 +218,7 @@ public sealed class GlobalHotkeyService : IDisposable
         GlobalHotkeyAction.StartRecording => (HotkeyNativeMethods.MOD_CONTROL | HotkeyNativeMethods.MOD_SHIFT, 0x78),
         GlobalHotkeyAction.StopRecording => (HotkeyNativeMethods.MOD_CONTROL | HotkeyNativeMethods.MOD_SHIFT, 0x79),
         GlobalHotkeyAction.ShowWindow => (HotkeyNativeMethods.MOD_CONTROL | HotkeyNativeMethods.MOD_SHIFT, 0x77),
+        GlobalHotkeyAction.PauseResume => (HotkeyNativeMethods.MOD_CONTROL | HotkeyNativeMethods.MOD_SHIFT, 0x7A),
         _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Unsupported hotkey action."),
     };
 

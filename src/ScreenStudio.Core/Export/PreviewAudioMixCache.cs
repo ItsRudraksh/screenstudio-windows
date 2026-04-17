@@ -113,6 +113,9 @@ public static class PreviewAudioMixCache
                 input.TimingMode,
                 input.LoopEnabled,
                 TriggerOffsetsMs = input.TriggerOffsetsMs,
+                input.ValidSourceStartMs,
+                input.ValidSourceEndMs,
+                input.PlacementEditedStartMs,
                 SegmentVolumeRanges = input.SegmentVolumeRanges?.Select(range => new
                 {
                     range.Id,

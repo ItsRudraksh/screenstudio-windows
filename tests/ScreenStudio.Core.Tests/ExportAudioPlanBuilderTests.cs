@@ -187,13 +187,14 @@ public class ExportAudioPlanBuilderTests
     }
 
     [Fact]
-    public void Build_SegmentedSystemAndMicAudio_AddWarningsInsteadOfSilentlyPretendingSupport()
+    public void Build_SegmentedSystemAndMicAudio_AddsPerSpanInputs()
     {
         var session = CreateSessionData(
             systemAudioPath: null,
             micAudioPath: null,
             segmentedSystemAudio: true,
-            segmentedMicAudio: true);
+            segmentedMicAudio: true,
+            segmentedPrimaryVideo: true);
 
         var plan = AudioExportPlanBuilder.Build(
             session,
@@ -204,14 +205,36 @@ public class ExportAudioPlanBuilderTests
                 MicrophoneAudioEnabled = true,
             });
 
-        Assert.False(plan.HasAudio);
-        Assert.Empty(plan.Inputs);
-        Assert.Contains(plan.Warnings!, warning => warning.Contains("segmented system-audio playback", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(plan.Warnings!, warning => warning.Contains("segmented microphone-audio playback", StringComparison.OrdinalIgnoreCase));
+        Assert.True(plan.HasAudio);
+        Assert.Equal(4, plan.Inputs.Count);
+        Assert.Equal(0, plan.Inputs[0].OffsetMs, 3);
+        Assert.Equal(2500, plan.Inputs[1].OffsetMs, 3);
+        Assert.Equal(0, plan.Inputs[2].OffsetMs, 3);
+        Assert.Equal(2500, plan.Inputs[3].OffsetMs, 3);
+        Assert.NotNull(plan.Inputs[0].ValidSourceStartMs);
+        Assert.NotNull(plan.Inputs[0].ValidSourceEndMs);
+        Assert.NotNull(plan.Inputs[1].ValidSourceStartMs);
+        Assert.NotNull(plan.Inputs[1].ValidSourceEndMs);
+        Assert.NotNull(plan.Inputs[2].ValidSourceStartMs);
+        Assert.NotNull(plan.Inputs[2].ValidSourceEndMs);
+        Assert.NotNull(plan.Inputs[3].ValidSourceStartMs);
+        Assert.NotNull(plan.Inputs[3].ValidSourceEndMs);
+        Assert.Equal(0, plan.Inputs[0].ValidSourceStartMs!.Value, 3);
+        Assert.Equal(2500, plan.Inputs[0].ValidSourceEndMs!.Value, 3);
+        Assert.Equal(2500, plan.Inputs[1].ValidSourceStartMs!.Value, 3);
+        Assert.Equal(5000, plan.Inputs[1].ValidSourceEndMs!.Value, 3);
+        Assert.Equal(0, plan.Inputs[2].ValidSourceStartMs!.Value, 3);
+        Assert.Equal(2500, plan.Inputs[2].ValidSourceEndMs!.Value, 3);
+        Assert.Equal(2500, plan.Inputs[3].ValidSourceStartMs!.Value, 3);
+        Assert.Equal(5000, plan.Inputs[3].ValidSourceEndMs!.Value, 3);
+        Assert.Equal(0, plan.Inputs[0].PlacementEditedStartMs!.Value, 3);
+        Assert.Equal(2500, plan.Inputs[1].PlacementEditedStartMs!.Value, 3);
+        Assert.Equal(0, plan.Inputs[2].PlacementEditedStartMs!.Value, 3);
+        Assert.Equal(2500, plan.Inputs[3].PlacementEditedStartMs!.Value, 3);
     }
 
     [Fact]
-    public void Build_SegmentedPrimaryImportedAudio_AddsWarningAndSkipsSourceTimelineAudio()
+    public void Build_SegmentedPrimaryImportedAudio_AddsPerSpanSourceTimelineAudio()
     {
         var session = CreateSessionData(systemAudioPath: null, micAudioPath: null, segmentedPrimaryVideo: true);
         session = new RecordingSessionData
@@ -254,9 +277,14 @@ public class ExportAudioPlanBuilderTests
             CreateTimeline(),
             new ExportSettings());
 
-        Assert.False(plan.HasAudio);
-        Assert.Empty(plan.Inputs);
-        Assert.Contains(plan.Warnings!, warning => warning.Contains("segmented primary video", StringComparison.OrdinalIgnoreCase));
+        Assert.True(plan.HasAudio);
+        Assert.Equal(2, plan.Inputs.Count);
+        Assert.Equal("media\\screen\\segment-001.mp4", plan.Inputs[0].Path);
+        Assert.Equal(0, plan.Inputs[0].OffsetMs, 3);
+        Assert.Equal("media\\screen\\segment-002.mp4", plan.Inputs[1].Path);
+        Assert.Equal(2500, plan.Inputs[1].OffsetMs, 3);
+        Assert.Equal(0, plan.Inputs[0].PlacementEditedStartMs!.Value, 3);
+        Assert.Equal(2500, plan.Inputs[1].PlacementEditedStartMs!.Value, 3);
     }
 
     [Fact]
@@ -515,6 +543,14 @@ public class ExportAudioPlanBuilderTests
                         PrimaryVideoSourceId = "screen-recording",
                         PrimaryVideoSegmentId = "screen-recording-segment-001",
                         PrimaryVideoPath = "media\\screen\\segment-001.mp4",
+                        SystemAudioPath = segmentedSystemAudio ? "media\\system-audio\\segment-001.wav" : null,
+                        SystemAudioSourceId = segmentedSystemAudio ? "system-audio-recording" : null,
+                        SystemAudioSegmentId = segmentedSystemAudio ? "system-audio-recording-segment-001" : null,
+                        SystemAudioStartOffsetMs = segmentedSystemAudio ? 0 : null,
+                        MicrophoneAudioPath = segmentedMicAudio ? "media\\microphone-audio\\segment-001.wav" : null,
+                        MicrophoneAudioSourceId = segmentedMicAudio ? "microphone-audio-recording" : null,
+                        MicrophoneAudioSegmentId = segmentedMicAudio ? "microphone-audio-recording-segment-001" : null,
+                        MicrophoneAudioStartOffsetMs = segmentedMicAudio ? 0 : null,
                     },
                     new RecordingSessionSpanData
                     {
@@ -524,6 +560,14 @@ public class ExportAudioPlanBuilderTests
                         PrimaryVideoSourceId = "screen-recording",
                         PrimaryVideoSegmentId = "screen-recording-segment-002",
                         PrimaryVideoPath = "media\\screen\\segment-002.mp4",
+                        SystemAudioPath = segmentedSystemAudio ? "media\\system-audio\\segment-002.wav" : null,
+                        SystemAudioSourceId = segmentedSystemAudio ? "system-audio-recording" : null,
+                        SystemAudioSegmentId = segmentedSystemAudio ? "system-audio-recording-segment-002" : null,
+                        SystemAudioStartOffsetMs = segmentedSystemAudio ? 0 : null,
+                        MicrophoneAudioPath = segmentedMicAudio ? "media\\microphone-audio\\segment-002.wav" : null,
+                        MicrophoneAudioSourceId = segmentedMicAudio ? "microphone-audio-recording" : null,
+                        MicrophoneAudioSegmentId = segmentedMicAudio ? "microphone-audio-recording-segment-002" : null,
+                        MicrophoneAudioStartOffsetMs = segmentedMicAudio ? 0 : null,
                     },
                 ]
                 : Array.Empty<RecordingSessionSpanData>(),

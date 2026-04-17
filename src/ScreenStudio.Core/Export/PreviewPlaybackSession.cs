@@ -17,12 +17,6 @@ public sealed class PreviewPlaybackSession : IDisposable
     internal static void EnsurePlaybackSupported(RecordingSessionData session)
     {
         ArgumentNullException.ThrowIfNull(session);
-
-        if (session.UsesSegmentedPrimaryVideo)
-        {
-            throw new InvalidOperationException(
-                "Segmented primary video playback preview is not supported by this build yet.");
-        }
     }
 
     private readonly RecordingSessionData _session;
@@ -34,6 +28,7 @@ public sealed class PreviewPlaybackSession : IDisposable
     private readonly double _screenStretchFactor;
     private readonly FFmpegFrameReader _screenReader;
     private readonly SequentialFrameCursor _screenCursor;
+    private readonly SegmentedPrimaryVideoCursor? _segmentedScreenCursor;
     private readonly CursorSmoother _smoother;
     private readonly CursorPresentationResolver _cursorPresentation;
     private readonly ZoomKeyframeGenerator _zoomer;
@@ -41,6 +36,7 @@ public sealed class PreviewPlaybackSession : IDisposable
     private readonly CursorVisibilityTimelineResolver _cursorVisibilityResolver;
     private readonly FFmpegFrameReader? _webcamReader;
     private readonly SequentialFrameCursor? _webcamCursor;
+    private readonly SegmentedWebcamCursor? _segmentedWebcamCursor;
     private readonly double _webcamStartOffsetMs;
 
     public PreviewPlaybackSession(RecordingSessionData session, ExportSettings settings)
@@ -71,19 +67,34 @@ public sealed class PreviewPlaybackSession : IDisposable
             renderPlan.LayoutPlan);
         _outputBuffer = new byte[_compositor.CanvasWidth * _compositor.CanvasHeight * 4];
 
-        double actualVideoDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
-        _screenStretchFactor = actualVideoDurationMs > 0 && _metadata.DurationMs > 0
-            ? _metadata.DurationMs / actualVideoDurationMs
-            : 1.0;
+        if (session.UsesSegmentedPrimaryVideo)
+        {
+            _screenStretchFactor = 1.0;
+            _screenReader = null!;
+            _screenCursor = null!;
+            _segmentedScreenCursor = new SegmentedPrimaryVideoCursor(
+                session,
+                _metadata.Width,
+                _metadata.Height,
+                _metadata.TargetFps > 0 ? _metadata.TargetFps : 60);
+        }
+        else
+        {
+            double actualVideoDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
+            _screenStretchFactor = actualVideoDurationMs > 0 && _metadata.DurationMs > 0
+                ? _metadata.DurationMs / actualVideoDurationMs
+                : 1.0;
 
-        _screenReader = new FFmpegFrameReader(
-            session.ScreenVideoPath,
-            _metadata.Width,
-            _metadata.Height,
-            _metadata.TargetFps > 0 ? _metadata.TargetFps : 60);
-        _screenCursor = new SequentialFrameCursor(_screenReader, _metadata.Width * _metadata.Height * 4);
-        if (!_screenCursor.HasFrame)
-            throw new InvalidOperationException("screen.mp4 did not yield any frames for preview playback.");
+            _screenReader = new FFmpegFrameReader(
+                session.ScreenVideoPath,
+                _metadata.Width,
+                _metadata.Height,
+                _metadata.TargetFps > 0 ? _metadata.TargetFps : 60);
+            _screenCursor = new SequentialFrameCursor(_screenReader, _metadata.Width * _metadata.Height * 4);
+            if (!_screenCursor.HasFrame)
+                throw new InvalidOperationException("screen.mp4 did not yield any frames for preview playback.");
+            _segmentedScreenCursor = null;
+        }
 
         _smoother = new CursorSmoother(session.CursorEvents, _settings.CursorSmoothingTension);
         _cursorPresentation = new CursorPresentationResolver(session.CursorEvents, _smoother, _settings, _cursorVisibilityResolver);
@@ -97,6 +108,19 @@ public sealed class PreviewPlaybackSession : IDisposable
             _metadata.Height);
 
         if (_settings.WebcamPipEnabled
+            && session.UsesSegmentedPrimaryVideo
+            && _metadata.WebcamCaptured)
+        {
+            int webcamWidth = _metadata.WebcamWidth > 0 ? _metadata.WebcamWidth : 640;
+            int webcamHeight = _metadata.WebcamHeight > 0 ? _metadata.WebcamHeight : 480;
+            int webcamFps = _metadata.WebcamFps > 0 ? _metadata.WebcamFps : 30;
+            _segmentedWebcamCursor = new SegmentedWebcamCursor(session.Spans, webcamWidth, webcamHeight, webcamFps);
+            _webcamReader = null;
+            _webcamCursor = null;
+            _webcamStartOffsetMs = 0.0;
+            _compositor.SetupWebcamRenderer(webcamWidth, webcamHeight);
+        }
+        else if (_settings.WebcamPipEnabled
             && session.Capabilities.SupportsContinuousWebcamVideo
             && session.WebcamVideoPath is not null
             && _metadata.WebcamCaptured)
@@ -124,6 +148,7 @@ public sealed class PreviewPlaybackSession : IDisposable
         }
         else
         {
+            _segmentedWebcamCursor = null;
             _webcamReader = null;
             _webcamCursor = null;
             _webcamStartOffsetMs = 0.0;
@@ -152,13 +177,26 @@ public sealed class PreviewPlaybackSession : IDisposable
         }
 
         double sourceSessionMs = _timelineMapper.MapEditedToSource(clampedEditedMs);
-        double screenDecodeMs = _screenStretchFactor > 0
-            ? sourceSessionMs / _screenStretchFactor
-            : sourceSessionMs;
-        _screenCursor.AdvanceTo(screenDecodeMs);
+        ReadOnlySpan<byte> screenFrame;
+        if (_segmentedScreenCursor is not null)
+        {
+            screenFrame = _segmentedScreenCursor.GetFrame(sourceSessionMs);
+        }
+        else
+        {
+            double screenDecodeMs = _screenStretchFactor > 0
+                ? sourceSessionMs / _screenStretchFactor
+                : sourceSessionMs;
+            _screenCursor.AdvanceTo(screenDecodeMs);
+            screenFrame = _screenCursor.CurrentFrame;
+        }
 
         ReadOnlySpan<byte> webcamFrame = ReadOnlySpan<byte>.Empty;
-        if (_webcamCursor is not null)
+        if (_segmentedWebcamCursor is not null)
+        {
+            _segmentedWebcamCursor.TryGetFrame(sourceSessionMs, out webcamFrame);
+        }
+        else if (_webcamCursor is not null)
         {
             _webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - _webcamStartOffsetMs));
             webcamFrame = _webcamCursor.CurrentFrame;
@@ -177,7 +215,7 @@ public sealed class PreviewPlaybackSession : IDisposable
             _settings);
 
         _compositor.ComposeFrame(
-            _screenCursor.CurrentFrame,
+            screenFrame,
             cursorState,
             zoomState,
             activeClicks,
@@ -192,8 +230,11 @@ public sealed class PreviewPlaybackSession : IDisposable
 
     public void Dispose()
     {
+        _segmentedWebcamCursor?.Dispose();
+        _segmentedScreenCursor?.Dispose();
         _webcamReader?.Dispose();
-        _screenReader.Dispose();
+        if (_segmentedScreenCursor is null)
+            _screenReader.Dispose();
         _compositor.Dispose();
     }
 }

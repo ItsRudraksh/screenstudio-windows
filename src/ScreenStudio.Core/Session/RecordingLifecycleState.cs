@@ -4,5 +4,7 @@ public enum RecordingLifecycleState
 {
     Starting = 0,
     Recording = 1,
-    Finalizing = 2,
+    Paused = 2,
+    Resuming = 3,
+    Finalizing = 4,
 }

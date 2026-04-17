@@ -42,7 +42,7 @@ public sealed class ExportPipelineAudioCommandTests
     }
 
     [Fact]
-    public void EnsureExportSupported_ThrowsForSegmentedPrimaryVideo()
+    public void EnsureExportSupported_AllowsSegmentedPrimaryVideo()
     {
         var session = new RecordingSessionData
         {
@@ -136,8 +136,6 @@ public sealed class ExportPipelineAudioCommandTests
             KeyboardEvents = Array.Empty<KeyboardEventData>(),
         };
 
-        var ex = Assert.Throws<InvalidOperationException>(() => ExportPipeline.EnsureExportSupported(session));
-
-        Assert.Contains("Segmented primary video export", ex.Message, StringComparison.OrdinalIgnoreCase);
+        ExportPipeline.EnsureExportSupported(session);
     }
 }

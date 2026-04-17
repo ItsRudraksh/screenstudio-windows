@@ -11,7 +11,8 @@ internal sealed class SystemTrayController : IDisposable
     private const uint TrayCallbackMessage = HotkeyNativeMethods.WM_APP + 0x42;
     private const int ShowCommandId = 1001;
     private const int PrimaryActionCommandId = 1002;
-    private const int ExitCommandId = 1003;
+    private const int StopCommandId = 1003;
+    private const int ExitCommandId = 1004;
 
     private readonly nint _windowHandle;
     private readonly Icon _icon;
@@ -29,6 +30,8 @@ internal sealed class SystemTrayController : IDisposable
 
     public event EventHandler? ShowRequested;
     public event EventHandler? StartRequested;
+    public event EventHandler? PauseRequested;
+    public event EventHandler? ResumeRequested;
     public event EventHandler? StopRequested;
     public event EventHandler? ExitRequested;
 
@@ -172,6 +175,11 @@ internal sealed class SystemTrayController : IDisposable
                 HotkeyNativeMethods.MF_STRING | (_state.IsPrimaryActionEnabled ? 0u : HotkeyNativeMethods.MF_GRAYED),
                 (nuint)PrimaryActionCommandId,
                 _state.PrimaryActionLabel);
+            HotkeyNativeMethods.AppendMenu(
+                menu,
+                HotkeyNativeMethods.MF_STRING | (CanShowStopAction() ? 0u : HotkeyNativeMethods.MF_GRAYED),
+                (nuint)StopCommandId,
+                "Stop Recording");
             HotkeyNativeMethods.AppendMenu(menu, HotkeyNativeMethods.MF_SEPARATOR, 0, null);
             HotkeyNativeMethods.AppendMenu(
                 menu,
@@ -209,14 +217,42 @@ internal sealed class SystemTrayController : IDisposable
                 break;
 
             case PrimaryActionCommandId when _state.IsPrimaryActionEnabled:
-                if (_state.PrimaryAction == SystemTrayPrimaryAction.StopRecording)
-                    StopRequested?.Invoke(this, EventArgs.Empty);
-                else
-                    StartRequested?.Invoke(this, EventArgs.Empty);
+                DispatchPrimaryAction();
+                break;
+
+            case StopCommandId when CanShowStopAction():
+                StopRequested?.Invoke(this, EventArgs.Empty);
                 break;
 
             case ExitCommandId when _state.CanExit:
                 ExitRequested?.Invoke(this, EventArgs.Empty);
+                break;
+        }
+    }
+
+    private bool CanShowStopAction()
+        => _state.PrimaryAction is SystemTrayPrimaryAction.PauseRecording
+            or SystemTrayPrimaryAction.ResumeRecording
+            or SystemTrayPrimaryAction.StopRecording;
+
+    private void DispatchPrimaryAction()
+    {
+        switch (_state.PrimaryAction)
+        {
+            case SystemTrayPrimaryAction.StartRecording:
+                StartRequested?.Invoke(this, EventArgs.Empty);
+                break;
+
+            case SystemTrayPrimaryAction.PauseRecording:
+                PauseRequested?.Invoke(this, EventArgs.Empty);
+                break;
+
+            case SystemTrayPrimaryAction.ResumeRecording:
+                ResumeRequested?.Invoke(this, EventArgs.Empty);
+                break;
+
+            case SystemTrayPrimaryAction.StopRecording:
+                StopRequested?.Invoke(this, EventArgs.Empty);
                 break;
         }
     }

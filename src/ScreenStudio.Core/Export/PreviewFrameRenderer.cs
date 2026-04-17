@@ -12,12 +12,6 @@ public static class PreviewFrameRenderer
     internal static void EnsurePreviewSupported(RecordingSessionData session)
     {
         ArgumentNullException.ThrowIfNull(session);
-
-        if (session.UsesSegmentedPrimaryVideo)
-        {
-            throw new InvalidOperationException(
-                "Segmented primary video preview is not supported by this build yet.");
-        }
     }
 
     public static PreviewFrameResult Render(RecordingSessionData session, ExportSettings settings, double editedMs)
@@ -38,18 +32,32 @@ public static class PreviewFrameRenderer
         using var compositor = new FrameCompositor(meta.Width, meta.Height, settings, renderPlan.LayoutPlan);
 
         byte[] outputBuffer = new byte[compositor.CanvasWidth * compositor.CanvasHeight * 4];
-        double screenDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
-        double stretchFactor = screenDurationMs > 0 && meta.DurationMs > 0
-            ? meta.DurationMs / screenDurationMs
-            : 1.0;
+        ReadOnlySpan<byte> screenFrame;
+        if (session.UsesSegmentedPrimaryVideo)
+        {
+            using var segmentedScreenCursor = new SegmentedPrimaryVideoCursor(
+                session,
+                meta.Width,
+                meta.Height,
+                meta.TargetFps > 0 ? meta.TargetFps : 60);
+            screenFrame = segmentedScreenCursor.GetFrame(sourceSessionMs).ToArray();
+        }
+        else
+        {
+            double screenDurationMs = FFmpegFrameReader.ProbeVideoDurationMs(session.ScreenVideoPath);
+            double stretchFactor = screenDurationMs > 0 && meta.DurationMs > 0
+                ? meta.DurationMs / screenDurationMs
+                : 1.0;
 
-        using var screenReader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, meta.TargetFps > 0 ? meta.TargetFps : 60);
-        var screenCursor = new SequentialFrameCursor(screenReader, meta.Width * meta.Height * 4);
-        if (!screenCursor.HasFrame)
-            throw new InvalidOperationException("screen.mp4 did not yield any frames for preview.");
+            using var screenReader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, meta.TargetFps > 0 ? meta.TargetFps : 60);
+            var screenCursor = new SequentialFrameCursor(screenReader, meta.Width * meta.Height * 4);
+            if (!screenCursor.HasFrame)
+                throw new InvalidOperationException("screen.mp4 did not yield any frames for preview.");
 
-        double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
-        screenCursor.AdvanceTo(screenDecodeMs);
+            double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
+            screenCursor.AdvanceTo(screenDecodeMs);
+            screenFrame = screenCursor.CurrentFrame.ToArray();
+        }
 
         var smoother = new CursorSmoother(
             session.CursorEvents,
@@ -72,7 +80,23 @@ public static class PreviewFrameRenderer
 
         ReadOnlySpan<byte> webcamFrame = ReadOnlySpan<byte>.Empty;
         FFmpegFrameReader? webcamReader = null;
+        SegmentedWebcamCursor? segmentedWebcamCursor = null;
         if (settings.WebcamPipEnabled
+            && session.UsesSegmentedPrimaryVideo
+            && meta.WebcamCaptured)
+        {
+            int webcamWidth = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
+            int webcamHeight = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
+            int webcamFps = meta.WebcamFps > 0 ? meta.WebcamFps : 30;
+
+            segmentedWebcamCursor = new SegmentedWebcamCursor(session.Spans, webcamWidth, webcamHeight, webcamFps);
+            if (segmentedWebcamCursor.TryGetFrame(sourceSessionMs, out ReadOnlySpan<byte> segmentedFrame))
+            {
+                compositor.SetupWebcamRenderer(webcamWidth, webcamHeight);
+                webcamFrame = segmentedFrame.ToArray();
+            }
+        }
+        else if (settings.WebcamPipEnabled
             && session.Capabilities.SupportsContinuousWebcamVideo
             && session.WebcamVideoPath is not null
             && meta.WebcamCaptured)
@@ -97,7 +121,7 @@ public static class PreviewFrameRenderer
         try
         {
             compositor.ComposeFrame(
-                screenCursor.CurrentFrame,
+                screenFrame,
                 cursorState,
                 zoomState,
                 activeClicks,
@@ -108,6 +132,7 @@ public static class PreviewFrameRenderer
         }
         finally
         {
+            segmentedWebcamCursor?.Dispose();
             webcamReader?.Dispose();
         }
 

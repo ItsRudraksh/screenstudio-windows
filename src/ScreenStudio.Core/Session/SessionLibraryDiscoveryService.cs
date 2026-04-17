@@ -234,6 +234,10 @@ public sealed class SessionLibraryDiscoveryService
             RecordingLifecycleState.Starting => "Recording startup did not complete cleanly.",
             RecordingLifecycleState.Recording when hasVideo => "Recording was interrupted before finalization completed.",
             RecordingLifecycleState.Recording => "Recording was interrupted before video finalization completed.",
+            RecordingLifecycleState.Paused when hasVideo => "Recording was interrupted while paused.",
+            RecordingLifecycleState.Paused => "Recording paused before primary media became openable.",
+            RecordingLifecycleState.Resuming when hasVideo => "Recording was interrupted while resuming.",
+            RecordingLifecycleState.Resuming => "Recording resume did not complete cleanly.",
             RecordingLifecycleState.Finalizing => "Interrupted while finalizing recording.",
             _ => "Recording was interrupted.",
         };

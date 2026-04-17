@@ -20,12 +20,6 @@ public sealed class ExportPipeline
     internal static void EnsureExportSupported(RecordingSessionData session)
     {
         ArgumentNullException.ThrowIfNull(session);
-
-        if (session.UsesSegmentedPrimaryVideo)
-        {
-            throw new InvalidOperationException(
-                "Segmented primary video export is not supported by this build yet.");
-        }
     }
 
     public ExportPipeline()
@@ -264,10 +258,20 @@ public sealed class ExportPipeline
         int canvasH = renderPlan.OutputHeight;
         byte[] outputBuffer = new byte[canvasW * canvasH * 4];
 
-        using var reader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, fps);
-        var screenCursor = new SequentialFrameCursor(reader, meta.Width * meta.Height * 4);
-        if (!screenCursor.HasFrame)
-            throw new InvalidOperationException("screen.mp4 did not yield any frames.");
+        FFmpegFrameReader? reader = null;
+        SequentialFrameCursor? screenCursor = null;
+        SegmentedPrimaryVideoCursor? segmentedScreenCursor = null;
+        if (session.UsesSegmentedPrimaryVideo)
+        {
+            segmentedScreenCursor = new SegmentedPrimaryVideoCursor(session, meta.Width, meta.Height, fps);
+        }
+        else
+        {
+            reader = new FFmpegFrameReader(session.ScreenVideoPath, meta.Width, meta.Height, fps);
+            screenCursor = new SequentialFrameCursor(reader, meta.Width * meta.Height * 4);
+            if (!screenCursor.HasFrame)
+                throw new InvalidOperationException("screen.mp4 did not yield any frames.");
+        }
 
         using var encoder = _encoderFactory(encoderSettings);
         encoder.Initialize(outputPath, canvasW, canvasH, fps, settings.OutputBitrateMbps * 1_000_000);
@@ -290,9 +294,13 @@ public sealed class ExportPipeline
             && session.Capabilities.SupportsContinuousWebcamVideo
             && session.WebcamVideoPath != null
             && meta.WebcamCaptured;
+        bool hasSegmentedWebcam = settings.WebcamPipEnabled
+            && session.UsesSegmentedPrimaryVideo
+            && meta.WebcamCaptured;
 
         FFmpegFrameReader? webcamReader = null;
         SequentialFrameCursor? webcamCursor = null;
+        SegmentedWebcamCursor? segmentedWebcamCursor = null;
         double webcamStartOffsetMs = 0;
 
         if (hasWebcam)
@@ -323,6 +331,14 @@ public sealed class ExportPipeline
                 compositor.SetupWebcamRenderer(webcamW, webcamH);
             }
         }
+        else if (hasSegmentedWebcam)
+        {
+            int webcamW = meta.WebcamWidth > 0 ? meta.WebcamWidth : 640;
+            int webcamH = meta.WebcamHeight > 0 ? meta.WebcamHeight : 480;
+            int webcamFps = meta.WebcamFps > 0 ? meta.WebcamFps : 30;
+            segmentedWebcamCursor = new SegmentedWebcamCursor(session.Spans, webcamW, webcamH, webcamFps);
+            compositor.SetupWebcamRenderer(webcamW, webcamH);
+        }
 
         try
         {
@@ -332,8 +348,17 @@ public sealed class ExportPipeline
 
                 double editedMs = frameIndex * 1000.0 / fps;
                 double sourceSessionMs = timelineMapper.MapEditedToSource(editedMs);
-                double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
-                screenCursor.AdvanceTo(screenDecodeMs);
+                ReadOnlySpan<byte> screenFrame;
+                if (segmentedScreenCursor is not null)
+                {
+                    screenFrame = segmentedScreenCursor.GetFrame(sourceSessionMs);
+                }
+                else
+                {
+                    double screenDecodeMs = stretchFactor > 0 ? sourceSessionMs / stretchFactor : sourceSessionMs;
+                    screenCursor!.AdvanceTo(screenDecodeMs);
+                    screenFrame = screenCursor.CurrentFrame;
+                }
 
                 if (hasWebcam && webcamCursor != null)
                     webcamCursor.AdvanceTo(Math.Max(0, sourceSessionMs - webcamStartOffsetMs));
@@ -351,12 +376,16 @@ public sealed class ExportPipeline
                 var webcamMode = webcamLayoutResolver.Resolve(editedMs);
 
                 compositor.ComposeFrame(
-                    screenCursor.CurrentFrame,
+                    screenFrame,
                     cursorState,
                     zoomState,
                     activeClicks,
                     keyboardHud,
-                    hasWebcam && webcamCursor != null ? webcamCursor.CurrentFrame : ReadOnlySpan<byte>.Empty,
+                    hasWebcam && webcamCursor != null
+                        ? webcamCursor.CurrentFrame
+                        : hasSegmentedWebcam && segmentedWebcamCursor is not null && segmentedWebcamCursor.TryGetFrame(sourceSessionMs, out ReadOnlySpan<byte> segmentedWebcamFrame)
+                            ? segmentedWebcamFrame
+                            : ReadOnlySpan<byte>.Empty,
                     webcamMode,
                     outputBuffer);
 
@@ -370,7 +399,10 @@ public sealed class ExportPipeline
         }
         finally
         {
+            segmentedWebcamCursor?.Dispose();
             webcamReader?.Dispose();
+            segmentedScreenCursor?.Dispose();
+            reader?.Dispose();
         }
 
         return Task.CompletedTask;

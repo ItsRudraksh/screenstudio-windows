@@ -3,6 +3,8 @@ namespace ScreenStudio.App.Shell;
 internal enum SystemTrayPrimaryAction
 {
     StartRecording,
+    PauseRecording,
+    ResumeRecording,
     StopRecording,
 }
 

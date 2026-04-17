@@ -131,6 +131,44 @@ public sealed class SessionLibraryDiscoveryServiceTests
     }
 
     [Fact]
+    public void Discover_ReturnsPausedInterruptedStatus_WhenLifecycleMarkerShowsPaused()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        WriteLifecycleMarker(
+            sessionDir,
+            RecordingLifecycleState.Paused,
+            updatedUtc: new DateTime(2026, 4, 14, 12, 0, 10, DateTimeKind.Utc),
+            recordingStartTimeUtc: new DateTime(2026, 4, 14, 12, 0, 0, DateTimeKind.Utc));
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.Equal("Recording was interrupted while paused.", entry.StatusDetail);
+    }
+
+    [Fact]
+    public void Discover_ReturnsResumingInterruptedStatus_WhenLifecycleMarkerShowsResuming()
+    {
+        using var temp = new TemporaryDirectory();
+        string sessionDir = CreateSessionDirectory(temp.Path, "2026-04-14_12-00-00");
+        WriteScreenVideo(sessionDir);
+        WriteLifecycleMarker(
+            sessionDir,
+            RecordingLifecycleState.Resuming,
+            updatedUtc: new DateTime(2026, 4, 14, 12, 0, 10, DateTimeKind.Utc),
+            recordingStartTimeUtc: new DateTime(2026, 4, 14, 12, 0, 0, DateTimeKind.Utc));
+
+        var service = new SessionLibraryDiscoveryService(temp.Path);
+
+        SessionLibraryEntry entry = Assert.Single(service.Discover());
+        Assert.Equal(SessionLibraryEntryStatus.Incomplete, entry.Status);
+        Assert.Equal("Recording was interrupted while resuming.", entry.StatusDetail);
+    }
+
+    [Fact]
     public void Discover_ReturnsCorrupt_WhenLifecycleMarkerCannotBeRead()
     {
         using var temp = new TemporaryDirectory();

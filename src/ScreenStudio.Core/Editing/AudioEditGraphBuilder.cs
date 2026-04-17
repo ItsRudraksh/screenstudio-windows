@@ -15,7 +15,10 @@ public sealed record AudioTrackGraphInput(
     string LabelPrefix,
     AudioInputTimingMode TimingMode,
     IReadOnlyList<double>? TriggerOffsetsMs = null,
-    IReadOnlyList<SegmentVolumeRange>? SegmentVolumeRanges = null);
+    IReadOnlyList<SegmentVolumeRange>? SegmentVolumeRanges = null,
+    double? ValidSourceStartMs = null,
+    double? ValidSourceEndMs = null,
+    double? PlacementEditedStartMs = null);
 
 public static class AudioEditGraphBuilder
 {
@@ -88,6 +91,16 @@ public static class AudioEditGraphBuilder
             {
                 double sourceStartMs = fragment.SourceStartMs + ((fragment.EditedStartMs - segment.EditedStartMs) * segment.SpeedFactor);
                 double sourceEndMs = fragment.SourceStartMs + ((fragment.EditedEndMs - segment.EditedStartMs) * segment.SpeedFactor);
+                if (track.ValidSourceStartMs is double validSourceStartMs)
+                {
+                    sourceStartMs = Math.Max(sourceStartMs, validSourceStartMs);
+                }
+
+                if (track.ValidSourceEndMs is double validSourceEndMs)
+                {
+                    sourceEndMs = Math.Min(sourceEndMs, validSourceEndMs);
+                }
+
                 double trackStartMs = Math.Max(0, sourceStartMs - track.OffsetMs);
                 double trackEndMs = Math.Max(0, sourceEndMs - track.OffsetMs);
 
@@ -129,6 +142,14 @@ public static class AudioEditGraphBuilder
         string gainLabel = $"{track.LabelPrefix}_gain";
         string gainValue = Math.Clamp(track.Gain, 0.0, 2.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         filters.Add($"[{outputLabel}]volume={gainValue}[{gainLabel}]");
+        if (track.PlacementEditedStartMs is > 0.5)
+        {
+            string placedLabel = $"{track.LabelPrefix}_placed";
+            string delayValue = track.PlacementEditedStartMs.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            filters.Add($"[{gainLabel}]adelay={delayValue}:all=1[{placedLabel}]");
+            return placedLabel;
+        }
+
         return gainLabel;
     }
 

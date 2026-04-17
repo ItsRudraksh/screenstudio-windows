@@ -1,14 +1,12 @@
 using ScreenStudio.Core.Editing;
 using ScreenStudio.Core.Models;
+using ScreenStudio.Core.Session;
 
 namespace ScreenStudio.Core.Export;
 
 public static class AudioExportPlanBuilder
 {
     private const string BuiltInClickSoundRelativePath = "Assets\\audio\\click-default.wav";
-    private const string SegmentedPrimaryAudioWarning = "Imported primary audio was skipped because segmented primary video is not supported by this build yet.";
-    private const string SegmentedSystemAudioWarning = "System audio was skipped because segmented system-audio playback is not supported by this build yet.";
-    private const string SegmentedMicrophoneAudioWarning = "Microphone audio was skipped because segmented microphone-audio playback is not supported by this build yet.";
 
     public static AudioExportPlan Build(
         RecordingSessionData session,
@@ -26,13 +24,6 @@ public static class AudioExportPlanBuilder
             ? session.Metadata.ClockFrequency
             : System.Diagnostics.Stopwatch.Frequency;
 
-        if (settings.SystemAudioEnabled
-            && session.SystemAudioPath is null
-            && session.Media.SystemAudioSource?.IsSegmented == true)
-        {
-            warnings.Add(SegmentedSystemAudioWarning);
-        }
-
         if (session.SystemAudioPath is not null && settings.SystemAudioEnabled)
         {
             inputs.Add(new AudioExportInput(
@@ -44,12 +35,17 @@ public static class AudioExportPlanBuilder
                 AudioInputTimingMode.SourceTimeline,
                 SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
-
-        if (settings.MicrophoneAudioEnabled
-            && session.MicAudioPath is null
-            && session.Media.MicrophoneAudioSource?.IsSegmented == true)
+        else if (settings.SystemAudioEnabled)
         {
-            warnings.Add(SegmentedMicrophoneAudioWarning);
+            TryAddSegmentedAudioInputs(
+                inputs,
+                session.Spans,
+                session.Media.SystemAudioSource?.Segments,
+                span => span.SystemAudioPath,
+                span => span.SystemAudioStartOffsetMs,
+                "sys",
+                AudioExportInputRole.SystemAudio,
+                GetEnabledSegmentVolumeRanges(session));
         }
 
         if (session.MicAudioPath is not null && settings.MicrophoneAudioEnabled)
@@ -63,8 +59,20 @@ public static class AudioExportPlanBuilder
                 AudioInputTimingMode.SourceTimeline,
                 SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
         }
+        else if (settings.MicrophoneAudioEnabled)
+        {
+            TryAddSegmentedAudioInputs(
+                inputs,
+                session.Spans,
+                session.Media.MicrophoneAudioSource?.Segments,
+                span => span.MicrophoneAudioPath,
+                span => span.MicrophoneAudioStartOffsetMs,
+                "mic",
+                AudioExportInputRole.MicrophoneAudio,
+                GetEnabledSegmentVolumeRanges(session));
+        }
 
-        TryAddImportedPrimaryAudioInput(inputs, warnings, session);
+        TryAddImportedPrimaryAudioInput(inputs, session);
 
         TryAddBackgroundMusicInput(inputs, warnings, settings);
         TryAddClickSoundsInput(inputs, warnings, session, timeline, settings, clickSoundAssetPath);
@@ -80,7 +88,10 @@ public static class AudioExportPlanBuilder
                 input.LabelPrefix,
                 input.TimingMode,
                 input.TriggerOffsetsMs,
-                input.SegmentVolumeRanges))
+                input.SegmentVolumeRanges,
+                input.ValidSourceStartMs,
+                input.ValidSourceEndMs,
+                input.PlacementEditedStartMs))
             .ToArray();
 
         var graph = AudioEditGraphBuilder.Build(timeline, graphInputs, settings.AudioPolishMode);
@@ -158,14 +169,21 @@ public static class AudioExportPlanBuilder
 
     private static void TryAddImportedPrimaryAudioInput(
         List<AudioExportInput> inputs,
-        List<string> warnings,
         RecordingSessionData session)
     {
         if (session.UsesSegmentedPrimaryVideo)
         {
             if (session.Capabilities.HasImportedMedia && session.Metadata.ImportedPrimaryAudioAvailable)
-                warnings.Add(SegmentedPrimaryAudioWarning);
-
+            {
+                TryAddSegmentedSpanAudioInputs(
+                    inputs,
+                    session.Spans,
+                    span => span.PrimaryVideoPath,
+                    _ => 0,
+                    "src",
+                    AudioExportInputRole.ImportedPrimaryAudio,
+                    GetEnabledSegmentVolumeRanges(session));
+            }
             return;
         }
 
@@ -182,14 +200,113 @@ public static class AudioExportPlanBuilder
         if (alreadyHasPrimarySourceTimelineAudio)
             return;
 
-        inputs.Add(new AudioExportInput(
-            session.ScreenVideoPath,
-            0,
-            1.0f,
-            "src",
-            AudioExportInputRole.ImportedPrimaryAudio,
-            AudioInputTimingMode.SourceTimeline,
-            SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
+            inputs.Add(new AudioExportInput(
+                session.ScreenVideoPath,
+                0,
+                1.0f,
+                "src",
+                AudioExportInputRole.ImportedPrimaryAudio,
+                AudioInputTimingMode.SourceTimeline,
+                SegmentVolumeRanges: GetEnabledSegmentVolumeRanges(session)));
+    }
+
+    private static void TryAddSegmentedSpanAudioInputs(
+        List<AudioExportInput> inputs,
+        IReadOnlyList<RecordingSessionSpanData> spans,
+        Func<RecordingSessionSpanData, string?> pathSelector,
+        Func<RecordingSessionSpanData, double?> offsetSelector,
+        string labelPrefix,
+        AudioExportInputRole role,
+        IReadOnlyList<SegmentVolumeRange>? segmentVolumeRanges)
+    {
+        for (int i = 0; i < spans.Count; i++)
+        {
+            RecordingSessionSpanData span = spans[i];
+            string? path = pathSelector(span);
+            if (string.IsNullOrWhiteSpace(path))
+                continue;
+
+            double offsetMs = span.StartOffsetMs + Math.Max(0, offsetSelector(span) ?? 0);
+            double validSourceStartMs = span.StartOffsetMs;
+            double? validSourceEndMs = span.DurationMs is > 0
+                ? span.StartOffsetMs + span.DurationMs.Value
+                : null;
+            double? placementEditedStartMs = TryMapSourceToEditedStart(span.StartOffsetMs, span.DurationMs, spans, i);
+            inputs.Add(new AudioExportInput(
+                path,
+                offsetMs,
+                1.0f,
+                $"{labelPrefix}{i}",
+                role,
+                AudioInputTimingMode.SourceTimeline,
+                SegmentVolumeRanges: segmentVolumeRanges,
+                ValidSourceStartMs: validSourceStartMs,
+                ValidSourceEndMs: validSourceEndMs,
+                PlacementEditedStartMs: placementEditedStartMs));
+        }
+    }
+
+    private static void TryAddSegmentedAudioInputs(
+        List<AudioExportInput> inputs,
+        IReadOnlyList<RecordingSessionSpanData> spans,
+        IReadOnlyList<ResolvedSessionMediaSegment>? segments,
+        Func<RecordingSessionSpanData, string?> pathSelector,
+        Func<RecordingSessionSpanData, double?> offsetSelector,
+        string labelPrefix,
+        AudioExportInputRole role,
+        IReadOnlyList<SegmentVolumeRange>? segmentVolumeRanges)
+    {
+        if (spans.Count > 0)
+        {
+            TryAddSegmentedSpanAudioInputs(
+                inputs,
+                spans,
+                pathSelector,
+                offsetSelector,
+                labelPrefix,
+                role,
+                segmentVolumeRanges);
+            return;
+        }
+
+        if (segments is null || segments.Count == 0)
+            return;
+
+        for (int i = 0; i < segments.Count; i++)
+        {
+            ResolvedSessionMediaSegment segment = segments[i];
+            if (!segment.Exists || string.IsNullOrWhiteSpace(segment.FullPath))
+                continue;
+
+            inputs.Add(new AudioExportInput(
+                segment.FullPath,
+                Math.Max(0, segment.StartMs),
+                1.0f,
+                $"{labelPrefix}{i}",
+                role,
+                AudioInputTimingMode.SourceTimeline,
+                SegmentVolumeRanges: segmentVolumeRanges,
+                ValidSourceStartMs: Math.Max(0, segment.StartMs),
+                ValidSourceEndMs: segment.DurationMs is > 0
+                    ? Math.Max(0, segment.StartMs + segment.DurationMs.Value)
+                    : null,
+                PlacementEditedStartMs: Math.Max(0, segment.StartMs)));
+        }
+    }
+
+    private static double? TryMapSourceToEditedStart(
+        double sourceStartMs,
+        double? sourceDurationMs,
+        IReadOnlyList<RecordingSessionSpanData> spans,
+        int spanIndex)
+    {
+        if (spanIndex < 0 || spanIndex >= spans.Count)
+            return null;
+
+        // In additive pause/resume sessions, spans are authored in session order.
+        // Until a richer edited-time mapping is persisted for span-local audio, this
+        // keeps placement aligned to the composed session timeline.
+        return Math.Max(0, sourceStartMs);
     }
 
     private static IReadOnlyList<SegmentVolumeRange>? GetEnabledSegmentVolumeRanges(RecordingSessionData session)

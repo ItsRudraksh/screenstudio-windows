@@ -62,6 +62,71 @@ public class AudioEditGraphBuilderTests
     }
 
     [Fact]
+    public void Build_SegmentedSourceTimelineTrack_ClampsFragmentsToValidSourceWindow()
+    {
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 5_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 5_000, SpeedFactor = 1.0 },
+            ],
+        });
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [
+                new AudioTrackGraphInput(
+                    1,
+                    2_500,
+                    1.0,
+                    "sys",
+                    AudioInputTimingMode.SourceTimeline,
+                    ValidSourceStartMs: 2_500,
+                    ValidSourceEndMs: 5_000),
+            ],
+            AudioPolishMode.None);
+
+        Assert.True(graph.HasAudio);
+        Assert.Contains("[1:a]atrim=start=0:end=2.5", graph.FilterComplex);
+        Assert.DoesNotContain("atrim=start=0:end=5", graph.FilterComplex);
+    }
+
+    [Fact]
+    public void Build_SegmentedSourceTimelineTrack_AppliesEditedPlacementDelay()
+    {
+        var timeline = TimelineValidator.Compile(new TimelineEditDocument
+        {
+            SourceDurationMs = 5_000,
+            Segments =
+            [
+                new TimelineSegment { SourceStartMs = 0, SourceEndMs = 2_500, SpeedFactor = 1.0 },
+                new TimelineSegment { SourceStartMs = 2_500, SourceEndMs = 5_000, SpeedFactor = 1.0 },
+            ],
+        });
+
+        var graph = AudioEditGraphBuilder.Build(
+            timeline,
+            [
+                new AudioTrackGraphInput(
+                    1,
+                    2_500,
+                    1.0,
+                    "sys",
+                    AudioInputTimingMode.SourceTimeline,
+                    ValidSourceStartMs: 2_500,
+                    ValidSourceEndMs: 5_000,
+                    PlacementEditedStartMs: 2_500),
+            ],
+            AudioPolishMode.None);
+
+        Assert.True(graph.HasAudio);
+        Assert.Equal("sys_placed", graph.FinalLabel);
+        Assert.Contains("[sys_out]volume=1[sys_gain]", graph.FilterComplex);
+        Assert.Contains("[sys_gain]adelay=2500:all=1[sys_placed]", graph.FilterComplex);
+    }
+
+    [Fact]
     public void Build_TrackOutsideEditedRange_ReturnsNoAudio()
     {
         var timeline = TimelineValidator.Compile(new TimelineEditDocument

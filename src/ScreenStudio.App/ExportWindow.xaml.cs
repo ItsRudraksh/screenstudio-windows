@@ -180,6 +180,7 @@ public sealed partial class ExportWindow : Window
     private double? _pendingStillPreviewEditedMs;
     private long _stillPreviewRequestVersion;
     private PreviewFrameResult? _latestPreviewFrame;
+    private readonly SoftwareBitmapSource _previewBitmapSource = new();
     private CommandPaletteDialog? _commandPaletteDialog;
 
     private readonly record struct ManualZoomTimelineInteraction(string RegionId, ManualZoomTimelineDragMode Mode);
@@ -2569,11 +2570,11 @@ public sealed partial class ExportWindow : Window
             return;
         }
 
-        double requestedEditedMs = _previewAudioSession is not null
-            ? ClampEditedMs(_previewAudioSession.GetEditedPositionMs(), durationMs)
-            : ClampEditedMs(
-                _playbackStartEditedMs + _previewPlaybackClock.Elapsed.TotalMilliseconds,
-                durationMs);
+        // Drive preview playback from the monotonic UI stopwatch so resumed-session
+        // audio seam issues cannot pin the visual playhead on a stale frame.
+        double requestedEditedMs = ClampEditedMs(
+            _playbackStartEditedMs + _previewPlaybackClock.Elapsed.TotalMilliseconds,
+            durationMs);
 
         SetPlayheadSeconds(requestedEditedMs / 1000.0);
         RequestPlaybackFrame(requestedEditedMs);
@@ -2829,10 +2830,8 @@ public sealed partial class ExportWindow : Window
             BitmapAlphaMode.Premultiplied);
         bitmap.CopyFromBuffer(result.Pixels.AsBuffer());
 
-        var source = new SoftwareBitmapSource();
-        await source.SetBitmapAsync(bitmap);
-
-        PreviewImage.Source = source;
+        await _previewBitmapSource.SetBitmapAsync(bitmap);
+        PreviewImage.Source = _previewBitmapSource;
         PreviewImage.Visibility = Visibility.Visible;
         PreviewPlaceholder.Visibility = Visibility.Collapsed;
         UpdateManualZoomOverlay();
@@ -2879,8 +2878,10 @@ public sealed partial class ExportWindow : Window
 
     private void RefreshAudioUi()
     {
-        bool hasSystemAudio = _sessionData?.Capabilities.SupportsContinuousSystemAudio == true;
-        bool hasMicAudio = _sessionData?.Capabilities.SupportsContinuousMicAudio == true;
+        bool hasSystemAudio = (_sessionData?.SystemAudioPath is not null)
+            || (_sessionData?.Spans.Any(span => span.SystemAudioPath is not null) == true);
+        bool hasMicAudio = (_sessionData?.MicAudioPath is not null)
+            || (_sessionData?.Spans.Any(span => span.MicrophoneAudioPath is not null) == true);
         bool hasImportedPrimaryAudio = _sessionData?.Metadata.ImportedPrimaryAudioAvailable == true;
         bool hasPrimaryAudioControl = hasSystemAudio || hasImportedPrimaryAudio;
 
