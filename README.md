@@ -281,6 +281,8 @@ dotnet test tests\ScreenStudio.Core.Tests\ScreenStudio.Core.Tests.csproj -v mini
 .\build-app.ps1
 ```
 
+`build-app.ps1` restores NuGet packages and builds the WinUI app. It packages an installed `ffmpeg.exe` into the app's output. On a fresh clone, add FFmpeg to `PATH` or use `.\build-app.ps1 -FFmpegPath 'C:\path\to\ffmpeg.exe'`.
+
 Latest reported repository-wide validation baseline:
 
 - `363` passing tests on `net9.0-windows10.0.19041.0`

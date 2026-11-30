@@ -28,7 +28,10 @@
 
   <!-- Bundle ffmpeg binary into build output -->
   <ItemGroup>
-    <None Update="Assets\ffmpeg\ffmpeg.exe">
+    <None Update="Assets\ffmpeg\ffmpeg.exe" Condition="'$(FFmpegPath)' == ''">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="$(FFmpegPath)" Condition="'$(FFmpegPath)' != ''" Link="Assets\ffmpeg\ffmpeg.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="Assets\audio\click-default.wav">
